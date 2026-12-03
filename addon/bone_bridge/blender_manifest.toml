@@ -1,12 +1,13 @@
 schema_version = "1.0.0"
 id = "bone_bridge"
 name = "BoneBridge"
-version = "1.0.0"
-tagline = "Drives active pose bones with IMU data streamed over serial"
+version = "1.6.0"
+tagline = "Drives pose bones from one or more IMU sensors over serial"
 maintainer = "BoneBridge contributors <your@email.com>"
 type = "add-on"
 website = "https://github.com/yourusername/bonebridge"
 tags = ["Animation", "Rigging"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
-requirements = ["pyserial"]
+[build]
+wheels = ["./wheels/pyserial-3.5-py2.py3-none-any.whl"]
