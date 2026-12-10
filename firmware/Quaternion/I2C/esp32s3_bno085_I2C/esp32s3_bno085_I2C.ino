@@ -10,7 +10,7 @@
   Default I2C address: 0x4A. The PS0 and PS1 pins change it.
   If your board uses different pins, change SDA_PIN and SCL_PIN below.
 
-  Output: roll,pitch,yaw in degrees at 115200 baud, one line per sample.
+  Output: w,x,y,z (unit quaternion) at 115200 baud, one line per sample.
 */
 
 #include <Wire.h>
@@ -43,33 +43,21 @@ void setup(void) {
 void loop(void) {
   if (bno08x.getSensorEvent(&sensorValue)) {
     if (sensorValue.sensorId == SH2_GAME_ROTATION_VECTOR) {
-      float qr = sensorValue.un.gameRotationVector.real;
-      float raw_x = sensorValue.un.gameRotationVector.i;
-      float raw_y = sensorValue.un.gameRotationVector.j;
-      float raw_z = sensorValue.un.gameRotationVector.k;
+      float qw = sensorValue.un.gameRotationVector.real;
+      float qx = sensorValue.un.gameRotationVector.i;
+      float qy = sensorValue.un.gameRotationVector.j;
+      float qz = sensorValue.un.gameRotationVector.k;
 
-      float qj = -raw_x; 
-      float qi = raw_z;
-      float qk = raw_y;
-
-      float t0 = +2.0 * (qr * qi + qj * qk);
-      float t1 = +1.0 - 2.0 * (qi * qi + qj * qj);
-      float roll = atan2(t0, t1) * 180.0 / M_PI;
-
-      float t2 = +2.0 * (qr * qj - qk * qi);
-      t2 = t2 > 1.0 ? 1.0 : t2;
-      t2 = t2 < -1.0 ? -1.0 : t2;
-      float pitch = asin(t2) * 180.0 / M_PI;
-
-      float t3 = +2.0 * (qr * qk + qi * qj);
-      float t4 = +1.0 - 2.0 * (qj * qj + qk * qk);
-      float yaw = atan2(t3, t4) * 180.0 / M_PI;
-
-        Serial.print(roll);
+      float norm = sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+      if (norm > 0.0) {
+        Serial.print(qw / norm, 5);
         Serial.print(",");
-        Serial.print(pitch);
+        Serial.print(qx / norm, 5);
         Serial.print(",");
-        Serial.println(yaw);
+        Serial.print(qy / norm, 5);
+        Serial.print(",");
+        Serial.println(qz / norm, 5);
+      }
     }
   }
   delay(20);

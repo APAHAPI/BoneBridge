@@ -17,7 +17,7 @@ P1	   3.3V/VIN
   The PS0 and PS1 pins must be HIGH to trigger SPI protocol.
   If your board uses different pins, change SDA_PIN and SCL_PIN below.
 
-  Output: roll,pitch,yaw in degrees at 115200 baud, one line per sample.
+  Output: w,x,y,z (unit quaternion) at 115200 baud, one line per sample.
 */
 
 #include <Adafruit_BNO08x.h>
@@ -30,7 +30,7 @@ P1	   3.3V/VIN
 Adafruit_BNO08x bno(BNO_RST);
 sh2_SensorValue_t sensorValue;
 
-float roll = 0, pitch = 0, yaw = 0;
+float qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
 
 void setup(void) {
   Serial.begin(115200);
@@ -48,33 +48,31 @@ void setup(void) {
   bno.enableReport(SH2_GAME_ROTATION_VECTOR);
 }
 
-void quaternionToEuler(float qr, float qi, float qj, float qk, float &r, float &p, float &y) {
-  float sqr = qr * qr;
-  float sqi = qi * qi;
-  float sqj = qj * qj;
-  float sqk = qk * qk;
-
-  p = asin(2.0 * (qi * qk - qr * qj)) * RAD_TO_DEG;
-  r = atan2(2.0 * (qr * qi + qj * qk), sqr - sqi - sqj + sqk) * RAD_TO_DEG;
-  y = atan2(2.0 * (qr * qk + qi * qj), sqr + sqi - sqj - sqk) * RAD_TO_DEG;
-}
-
 void loop(void) {
   if (bno.getSensorEvent(&sensorValue)) {
     if (sensorValue.sensorId == SH2_GAME_ROTATION_VECTOR) {
-      quaternionToEuler(
-        sensorValue.un.gameRotationVector.real,
-        sensorValue.un.gameRotationVector.i,
-        sensorValue.un.gameRotationVector.j,
-        sensorValue.un.gameRotationVector.k,
-        roll, pitch, yaw
-      );
+      float raw_w = sensorValue.un.gameRotationVector.real;
+      float raw_x = sensorValue.un.gameRotationVector.i;
+      float raw_y = sensorValue.un.gameRotationVector.j;
+      float raw_z = sensorValue.un.gameRotationVector.k;
+
+      float norm = sqrt(raw_w * raw_w + raw_x * raw_x + raw_y * raw_y + raw_z * raw_z);
+      if (norm > 0.0) {
+        qw = raw_w / norm;
+        qx = raw_x / norm;
+        qy = raw_y / norm;
+        qz = raw_z / norm;
+      }
     }
   }
 
-  Serial.print(roll); Serial.print(",");
-  Serial.print(pitch); Serial.print(",");
-  Serial.println(yaw);
+  Serial.print(qw, 5);
+  Serial.print(",");
+  Serial.print(qx, 5);
+  Serial.print(",");
+  Serial.print(qy, 5);
+  Serial.print(",");
+  Serial.println(qz, 5);
 
   delay(20);
 }

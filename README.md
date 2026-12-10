@@ -8,44 +8,45 @@ BoneBridge is a Blender 4.x add-on that reads orientation from one or more IMU s
 
 BNO085 on an ESP32-S3 is the reference setup and the only one this repo maintains. There are no plans to add other sensors or boards; the two sketches in `firmware/` are examples to adapt, not a supported hardware list.
 
-The serial line is the contract: three floats per sensor at **115200 baud**, all on one line. Anything that prints that line drives a bone. If your hardware is different, read [You have a different board?](#you-have-a-different-board).
+The serial line is the contract: four floats per sensor, one unit quaternion, at **115200 baud**, all on one line. Anything that prints that line drives a bone. If your hardware is different, read [You have a different board?](#you-have-a-different-board).
 
 ## How it works
 
 ```
  BNO085 x N ── I2C or SPI ──▶ ESP32-S3 firmware ──▶ USB serial 115200 ──▶ Blender add-on
-                                              "roll1,pitch1,yaw1,roll2,pitch2,yaw2"
+                                              "w1,x1,y1,z1,w2,x2,y2,z2"
 ```
 
-1. **Firmware** reads the sensors, converts each fused rotation vector to degrees, and prints one line per sample: three comma-separated floats per sensor, no labels. Sensor 1 comes first, then sensor 2, and so on.
-2. **The add-on** splits the line into triplets, so the sensor count is just the number of values divided by three. A line that is not a whole number of triplets, or that carries non-numeric text, is skipped, which is how startup banners and debug logs stay out of the data. The background thread keeps only the latest line, so Blender never blocks on `readline()`.
-3. **A modal timer** fires every 20 ms, then writes each sensor's triplet to its own bone. Each sensor is smoothed with its own factor, and every sensor row carries its own axis mapping and sign flips.
-4. **Bone axes are not sensor axes.** Each bone receives `(pitch, roll, yaw)` in radians: sensor roll drives the bone's local Y, pitch drives X. Local bone axes depend on how the armature was built, so every sensor row gives each bone rotation a source channel and a sign flip. Use those controls to align the motion in Blender instead of editing the sketch.
-5. **The port is found in the background.** Nothing has to be pressed: the add-on probes the serial ports as soon as it is enabled and keeps the one that is sending triplets, then keeps watching so a board that is plugged in later is picked up too. A board that is already found costs one port listing per poll and no probing. The 20 minute clock only runs while no board is seen, so a board that is sitting there keeps the watcher alive indefinitely. When the clock does run out, the watcher clears the port it had found and stops, so **Start Stream** can never wait on a board that is gone, and an idle Blender stops touching the ports.
+1. **Firmware** reads the sensors, turns each fused rotation vector into a unit quaternion, and prints one line per sample: four comma-separated floats per sensor, no labels. Sensor 1 comes first, then sensor 2, and so on.
+2. **The add-on** splits the line into quaternions, so the sensor count is just the number of values divided by four. A line that is not a whole number of quaternions, or that carries non-numeric text, is skipped, which is how startup banners and debug logs stay out of the data. The background thread keeps only the latest line, so Blender never blocks on `readline()`.
+3. **A modal timer** fires every 20 ms, then writes each sensor's quaternion to its own bone. Each sensor is smoothed with its own factor, and every sensor row carries its own axis mapping and sign flips.
+4. **Bone axes are not sensor axes.** Each bone receives the sensor quaternion, and every sensor row chooses which sensor component feeds each bone rotation channel and flips its sign. Local bone axes depend on how the armature was built, so use those controls to align the motion in Blender instead of editing the sketch. The bone rotation is a quaternion all the way, so pitch near 90 degrees cannot cause gimbal lock.
+5. **The port is found in the background.** Nothing has to be pressed: the add-on probes the serial ports as soon as it is enabled and keeps the one that is sending quaternions, then keeps watching so a board that is plugged in later is picked up too. A board that is already found costs one port listing per poll and no probing. The 20 minute clock only runs while no board is seen, so a board that is sitting there keeps the watcher alive indefinitely. When the clock does run out, the watcher clears the port it had found and stops, so **Start Stream** can never wait on a board that is gone, and an idle Blender stops touching the ports.
 
 ## Multiple sensors and bones
 
-The line carries one triplet per sensor, back to back:
+The line carries one quaternion per sensor, back to back:
 
 ```text
-sensor 1            sensor 2
-roll,pitch,yaw, roll,pitch,yaw
-2,4,5,            6,5,7
+sensor 1                sensor 2
+w,x,y,z,                w,x,y,z
+1,0,0,0,                0.707,0,0.707,0
 ```
 
-Two sensors means six values, three sensors means nine, and so on up to sixteen. The add-on does not need to be told the count: it reads the line, divides by three, and that is the sensor count. Mixed lengths are a sign of a broken line, so lines that are not a clean multiple of three are dropped rather than guessed at.
+Two sensors means eight values, three sensors means twelve, and so on up to sixteen. The add-on does not need to be told the count: it reads the line, divides by four, and that is the sensor count. Mixed lengths are a sign of a broken line, so lines that are not a clean multiple of four are dropped rather than guessed at.
 
-Numbering follows wire order. The first triplet is **S1**, the second is **S2**, and each row in the panel drives exactly one bone.
+Numbering follows wire order. The first quaternion is **S1**, the second is **S2**, and each row in the panel drives exactly one bone.
 
 **Sensor Bones** in the panel holds the assignment list:
 
 - Each row has a sensor number and a **bone field**, with a **Smooth** slider underneath.
 - The bone field searches the pose bones of the active armature. Select the armature in Pose Mode first, then click the field and pick a bone by name.
-- Rows are created from the data and live with the port: the watcher and the stream count the triplets on the line and add a row per sensor, so plugging in a second board is enough to get a second row. Unplugging the board removes its rows again. There is no Add Sensor or Remove button to press.
+- Rows are created from the data and live with the port: the watcher and the stream count the quaternions on the line and add a row per sensor, so plugging in a second board is enough to get a second row. Unplugging the board removes its rows again. There is no Add Sensor or Remove button to press.
 - A sensor with no bone is read and ignored, which is handy while only some sensors are mounted.
 - A row whose bone no longer exists, for example after renaming the bone, is skipped rather than guessed at.
 - **Smooth** is that sensor's own smoothing factor, from `0.01` (very smooth, very laggy) to `1.00` (no smoothing). It starts at `0.25` and stays visible while streaming, so each board can be tuned against the motion you see.
-- **Roll**, **Pitch** and **Yaw** choose which incoming channel feeds each bone rotation, and the **+/-** button beside each one flips that axis. Picking an angle that another channel already uses swaps the two, so the row always keeps one of each.
+- **Roll**, **Pitch** and **Yaw** choose which incoming quaternion component feeds each bone rotation channel, and the **+/-** button beside each one flips that component. Picking a component that another channel already uses swaps the two, so the row always keeps one of each.
+- The **Axes** button with the refresh icon is the axis corrector. Each click swaps two of the three components and tries the next full mapping, so you can keep the one that looks right or click again for the next. There are six mappings, and no click repeats a component.
 
 Per-row mapping is what lets two boards mounted differently drive their bones in the same direction: give each row the channels and signs that board needs. Smoothing works the same way: every row keeps its own value, so a loose board can be calmed down without dulling the ones that are mounted well. Both live with the row, so a normal **Stop Stream** keeps them while the port is still there, and unplugging the board removes them with its rows.
 
@@ -60,9 +61,9 @@ Bones only move when a row has a bone assigned. An empty row is read and ignored
 | BNO085 | ESP32-S3 | I2C | [`firmware/I2C/esp32s3_bno085_I2C`](firmware/I2C/esp32s3_bno085_I2C) |
 | BNO085 | ESP32-S3 | SPI | [`firmware/SPI/esp32s3_bno085_SPI`](firmware/SPI/esp32s3_bno085_SPI) |
 
-Both sketches are single-sensor examples and both print `roll,pitch,yaw`, so one board is one sensor and one row.
+Both sketches are single-sensor examples and both print `w,x,y,z`, so one board is one sensor and one row.
 
-For several boards, each sketch needs to read its own sensor and print one triplet per sensor on the same line, in a fixed order. Only one board should be connected over USB; the add-on opens one port and expects every sensor on that line.
+For several boards, each sketch needs to read its own sensor and print one quaternion per sensor on the same line, in a fixed order. Only one board should be connected over USB; the add-on opens one port and expects every sensor on that line.
 
 ## Setup
 
@@ -113,19 +114,19 @@ Both sketches stream at 115200 baud, which is what the add-on expects.
 3. **Sensor Bones** lists one row per sensor, already sized from what the board sends. Give each row a bone.
 4. Set each row's **Smooth** value. It runs from `0.01` to `1.00` and starts at `0.25`; drag it or click it to type a value. Each sensor is filtered on its own, so a noisy board can be calmed without adding lag to the others.
 5. Leave **Port** on *No port selected* to let the add-on find the board on its own, or open the port menu and pick one if you have several devices attached. The line under it says whether it is watching the ports or has already found one.
-6. Optional: on each sensor row, choose which incoming channel feeds each bone rotation and flip any axis with **+/-**. Picking an angle that another channel already uses swaps the two, so the row always keeps a full Roll/Pitch/Yaw mapping. Every row keeps its own mapping, so two boards mounted differently can still match.
+6. Optional: on each sensor row, choose which incoming quaternion component feeds each bone rotation channel and flip any sign with **+/-**. Picking a component that another channel already uses swaps the two, so the row always keeps a full mapping. If you are not sure which components match, click the **Axes** refresh button on that row and keep clicking until the bone follows the sensor. Every row keeps its own mapping, so two boards mounted differently can still match.
 7. Choose what happens at the start of a stream, under **Start Behavior**:
    - **IMU Initial Pose**: the orientation each sensor has at that moment becomes zero. Every bone holds its rest pose and only movement since then is applied, so you can point the sensors where the rest pose should be and then press start.
-   - **IMU Data Directly**: the angles the firmware sends are written straight to the bones. Each bone jumps to its sensor's absolute orientation as soon as data arrives, and smoothing eases the jump instead of removing it.
+   - **IMU Data Directly**: the quaternions the firmware sends are written straight to the bones. Each bone jumps to its sensor's absolute orientation as soon as data arrives, and smoothing eases the jump instead of removing it.
 8. **Start Stream**. With no port selected the button reads **Start Stream (Auto Port)**: it waits for the port watcher to find the board, then starts on it. A saved port whose board has been unplugged is cleared on its own, so the button falls back to the auto path instead of failing to open it. **Stop Stream** ends the session; starting again re-reads the port list.
 
 While streaming the panel shows **Sensors on the line**, which is the count the add-on is currently reading from each incoming line.
 
 Probing opens every port, and opening a port can reset an ESP32. That is expected: the probe keeps reading until the board comes back and starts sending.
 
-Smoothing is an exponential filter: each frame moves a bone part of the way to the newest reading instead of snapping to it. Lower is smoother but laggier, higher is snappier but noisier. Every sensor has its own factor, so two boards that shake differently can be tuned separately. Filter state is cleared when a stream starts, so every take begins from rest. Mounting matters more than filtering. A sensor taped loosely to a prop will shimmy no matter what.
+Smoothing is a spherical filter: each frame turns a bone part of the way to the newest orientation along the shortest arc instead of snapping to it. Lower is smoother but laggier, higher is snappier but noisier. Every sensor has its own factor, so two boards that shake differently can be tuned separately. Filter state is cleared when a stream starts, so every take begins from rest. Mounting matters more than filtering. A sensor taped loosely to a prop will shimmy no matter what.
 
-Start Behavior is read when you press **Start Stream**, so pick it before starting. In *IMU Initial Pose* mode each offset is taken from the first sample that arrives after start, not from the pose the bone already had, and the bones hold still until that sample lands.
+Start Behavior is read when you press **Start Stream**, so pick it before starting. In *IMU Initial Pose* mode each start orientation is taken from the first sample that arrives after start, not from the orientation the bone already had, and the bones hold still until that sample lands.
 
 The add-on only rotates bones. It never writes a bone's location, so bones you have moved or animated stay where you put them.
 
@@ -142,12 +143,12 @@ Write an Arduino sketch that streams orientation from [NUMBER] x [SENSOR MODEL] 
 
 The add-on expects exactly this protocol:
 - 115200 baud, one line per sample, no headers, labels or debug text on the data lines.
-- Each line holds three floats per sensor, back to back, in a fixed sensor order: roll1,pitch1,yaw1,roll2,pitch2,yaw2 and so on, for all [NUMBER] sensors.
-- Every line must have exactly [NUMBER] x 3 comma-separated floats. The add-on counts sensors by dividing the values on a line by three, so a short or long line is discarded.
-- Angles are degrees. Do not print radians, and do not print quaternions.
+- Each line holds four floats per sensor, back to back, in a fixed sensor order: w1,x1,y1,z1,w2,x2,y2,z2 and so on, for all [NUMBER] sensors.
+- Every line must have exactly [NUMBER] x 4 comma-separated floats. The add-on counts sensors by dividing the values on a line by four, so a short or long line is discarded.
+- Each quaternion is a unit rotation, w first. Normalize it before printing, and do not print Euler angles.
 
 Requirements:
-- Use each sensor's own fused orientation (quaternion or Euler). Do not integrate gyro data by hand and do not derive yaw from an accelerometer.
+- Use each sensor's own fused rotation quaternion. Do not integrate gyro data by hand and do not derive yaw from an accelerometer.
 - Read the sensors over [I2C or SPI] with the [LIBRARY NAME] library.
 - Print continuously from loop() without blocking, and never print anything else while streaming.
 - Use a fixed sensor order that never changes between lines, and name each sensor in a comment so the Blender side can match row 1, row 2 and so on.
@@ -158,7 +159,7 @@ Requirements:
 Return the complete .ino file, ready to paste into the Arduino IDE.
 ```
 
-Whatever the agent writes, check it in the Serial Monitor at 115200 first: you should see plain lines of numbers and nothing else. Count the values on a line to confirm it matches your sensor count times three. Close the monitor before starting a stream, because only one program can hold the port.
+Whatever the agent writes, check it in the Serial Monitor at 115200 first: you should see plain lines of numbers and nothing else. Count the values on a line to confirm it matches your sensor count times four. Close the monitor before starting a stream, because only one program can hold the port.
 
 ## Troubleshooting
 
@@ -173,12 +174,13 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 | Port listed, nothing moves | `USB CDC On Boot` is disabled, or it is the wrong port. Open the Serial Monitor at 115200 to see whether numbers arrive, then close it. |
 | Bone never moves | Armature is not in Pose Mode, the row has no bone, or the named bone does not exist. |
 | Only one bone moves | The other rows have no bone assigned, so they are ignored. Pick a bone in each row. |
-| An extra sensor row appeared | The sketch prints more triplets than you have sensors. Trim the sketch's output to one triplet per sensor, because the rows follow the line. |
+| An extra sensor row appeared | The sketch prints more quaternions than you have sensors. Trim the sketch's output to one quaternion per sensor, because the rows follow the line. |
 | Rows vanished after unplugging | Expected: sensor rows follow the board's port, and a stream ends when its port disappears. Plug the board back in and start again. |
-| Sensors on the line shows 0 or 1 | The line is not a clean multiple of three, so it is being dropped. Count the values in the Serial Monitor. |
-| Rows swapped between bones | Rows follow wire order. Row 1 is the first triplet on the line, so swap the bone fields or reorder the sketch's output. |
-| Wrong axes / mirrored motion | Fix it with the **Roll**, **Pitch** and **Yaw** channels and their **+/-** buttons on that sensor row. Picking an angle another channel already uses swaps the two channels, so the row stays a full mapping. |
-| Bone stays at rest while the sensor moves | **Start Behavior** is on *IMU Initial Pose* and the IMU has barely moved since start. The offset is taken from the first sample after start, so keep the sensor still in the rest pose for a moment, or use *IMU Data Directly*. |
+| Sensors on the line shows 0 or 1 | The line is not a clean multiple of four, so it is being dropped. Count the values in the Serial Monitor. |
+| Rows swapped between bones | Rows follow wire order. Row 1 is the first quaternion on the line, so swap the bone fields or reorder the sketch's output. |
+| Wrong axes / mirrored motion | Click the **Axes** refresh button on that sensor row to try the next full mapping, or fix it by hand with the **Roll**, **Pitch** and **Yaw** channels and their **+/-** buttons. Picking a component another channel already uses swaps the two channels, so the row stays a full mapping. |
+| Bone flips or spins near 90 degrees of pitch | The board is still running the old Euler sketch. Reflash the bundled quaternion sketch and use add-on 1.8.0 or later. |
+| Bone stays at rest while the sensor moves | **Start Behavior** is on *IMU Initial Pose* and the IMU has barely moved since start. The start orientation is taken from the first sample after start, so keep the sensor still in the rest pose for a moment, or use *IMU Data Directly*. |
 | Jittery motion | Mount the sensors rigidly, lower the **Smooth** value on that sensor's row, or add a `delay(20)` to the sketch's loop for a lower sample rate. |
 
 ### If `pyserial` still will not load
@@ -205,10 +207,11 @@ The snippet asks Blender where its Python lives, then installs `pyserial` into B
 - [x] Several sensors driving several bones
 - [x] Axis remapping with per-axis sign flips, per sensor
 - [x] Axis pickers that swap instead of leaving duplicate channels
+- [x] Axis refresh button that tries each full mapping, one click at a time
 - [x] Per-sensor smoothing
 - [x] Start Behavior: IMU initial pose or direct data
 - [ ] Bake the live stream to keyframes
-- [ ] Quaternion transport (no gimbal lock)
+- [x] Quaternion transport (no gimbal lock)
 - [ ] Baud rate and sensor address exposed in the panel
 
 ## Contributing

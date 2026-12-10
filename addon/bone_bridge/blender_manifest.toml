@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 id = "bone_bridge"
 name = "BoneBridge"
-version = "1.7.8"
+version = "1.8.0"
 tagline = "Drives pose bones from one or more IMU sensors over serial"
 maintainer = "BoneBridge contributors <your@email.com>"
 type = "add-on"

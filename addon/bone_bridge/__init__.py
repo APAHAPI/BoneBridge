@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BoneBridge",
     "author": "BoneBridge contributors",
-    "version": (1, 7, 7),
+    "version": (1, 8, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge",
     "description": "Drives pose bone rotation from one or more IMU sensors streamed over serial",
@@ -64,10 +64,10 @@ ser_connection = None
 streaming_active = False
 stream_lost = False
 
-# One entry per sensor, each a (roll, pitch, yaw) tuple
+# One entry per sensor, each a (w, x, y, z) quaternion
 latest_samples = []
 
-# Smoothing state, one [roll, pitch, yaw] per sensor
+# Smoothing state, one (w, x, y, z) quaternion or None per sensor
 smoothed_data = []
 DEFAULT_SMOOTHING = 0.25
 
@@ -82,9 +82,10 @@ AUTO_POLL_INTERVAL = 2.0
 AUTO_RETRY_INTERVAL = 5.0
 # Stop watching after this long without a board so an idle Blender stays quiet
 AUTO_IDLE_TIMEOUT = 20 * 60.0
-MAX_ANGLE = 720.0
+# A quaternion component stays at or below this after normalization
+MAX_QUAT = 1.05
 
-# A line carries three floats per sensor
+# A line carries four floats per sensor
 MAX_SENSORS = 16
 
 # A stream that goes silent this long is checked for a port that has gone
@@ -104,19 +105,16 @@ reference_data = None
 reference_after = 0
 capture_reference = False
 
-def wrap_degrees(angle):
-    return (angle + 180.0) % 360.0 - 180.0
-
 def parse_line(line):
     """Return the floats on a serial line, or None when it is not a sample.
 
-    A sample is a whole number of triplets, three floats per sensor, so the
-    number of sensors is the length of the list divided by three.
+    A sample is a whole number of quaternions, four floats per sensor, so the
+    number of sensors is the length of the list divided by four.
     """
     parts = line.split(',')
-    if len(parts) < 3 or len(parts) % 3:
+    if len(parts) < 4 or len(parts) % 4:
         return None
-    if len(parts) > MAX_SENSORS * 3:
+    if len(parts) > MAX_SENSORS * 4:
         return None
     try:
         values = [float(v) for v in parts]
@@ -127,8 +125,8 @@ def parse_line(line):
     return values
 
 def split_samples(values):
-    """Turn a flat list of floats into one (roll, pitch, yaw) tuple per sensor."""
-    return [tuple(values[i:i + 3]) for i in range(0, len(values), 3)]
+    """Turn a flat list of floats into one (w, x, y, z) quaternion per sensor."""
+    return [tuple(values[i:i + 4]) for i in range(0, len(values), 4)]
 
 def list_serial_ports():
     """Every serial port the system reports right now."""
@@ -172,9 +170,9 @@ def probe_port(device, baud=BAUD_RATE, timeout=AUTO_PROBE_TIMEOUT):
             if not raw:
                 continue
             values = parse_line(raw.decode('utf-8', errors='ignore').strip())
-            if values is not None and all(abs(v) <= MAX_ANGLE for v in values):
+            if values is not None and all(abs(v) <= MAX_QUAT for v in values):
                 good += 1
-                sensors = max(sensors, len(values) // 3)
+                sensors = max(sensors, len(values) // 4)
     finally:
         try:
             if connection is not None and connection.is_open:
@@ -393,6 +391,77 @@ def sensor_smoothing(slot):
     """Smoothing factor for one sensor row, clamped to the usable range."""
     return max(0.01, min(1.0, slot.smoothing_factor))
 
+def quat_normalize(q):
+    """Return a unit quaternion, or None when its length is too small."""
+    length = math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    if length < 1e-8:
+        return None
+    return (q[0] / length, q[1] / length, q[2] / length, q[3] / length)
+
+def quat_multiply(a, b):
+    """Hamilton product of two (w, x, y, z) quaternions."""
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    )
+
+def quat_conjugate(q):
+    """The inverse rotation of a unit quaternion."""
+    return (q[0], -q[1], -q[2], -q[3])
+
+def quat_slerp(a, b, t):
+    """Turn from a to b by t along the shortest arc."""
+    a = quat_normalize(a)
+    b = quat_normalize(b)
+    if a is None or b is None:
+        return None
+    dot = sum(x * y for x, y in zip(a, b))
+    if dot < 0.0:
+        # q and -q are the same rotation, so use the nearer copy
+        b = (-b[0], -b[1], -b[2], -b[3])
+        dot = -dot
+    if dot > 0.9995:
+        blended = tuple(x + (y - x) * t for x, y in zip(a, b))
+        return quat_normalize(blended)
+    theta = math.acos(max(-1.0, min(1.0, dot)))
+    sin_theta = math.sin(theta)
+    first = math.sin((1.0 - t) * theta) / sin_theta
+    second = math.sin(t * theta) / sin_theta
+    return tuple(a[i] * first + b[i] * second for i in range(4))
+
+def axis_remap(q, slot):
+    """Move one sensor quaternion into the bone axes of one row.
+
+    The three pickers choose which sensor quaternion component feeds each
+    bone rotation channel, and the sign buttons flip that component.
+    """
+    r_idx, r_sign, p_idx, p_sign, y_idx, y_sign = sensor_mapping(slot)
+    return (
+        q[0],
+        q[1 + p_idx] * p_sign,
+        q[1 + r_idx] * r_sign,
+        q[1 + y_idx] * y_sign,
+    )
+
+def bone_quaternion(sample, slot, reference=None):
+    """The quaternion one bone takes from one sensor reading.
+
+    With a reference, the sample is turned into the movement since that
+    reference in the sensor's own frame, so the pose at start becomes zero.
+    """
+    q = quat_normalize(sample)
+    if q is None:
+        return None
+    if reference is not None:
+        ref = quat_normalize(reference)
+        if ref is not None:
+            q = quat_multiply(quat_conjugate(ref), q)
+    return quat_normalize(axis_remap(q, slot))
+
 def resolve_targets(context, slots):
     """Pair every assigned slot with its bone.
 
@@ -543,6 +612,37 @@ def _pitch_changed(slot, context):
 def _yaw_changed(slot, context):
     _axis_changed(slot, 2)
 
+# The six full mappings, ordered so one step always swaps two channels.
+# The refresh button walks this list, so no click can repeat an angle.
+AXIS_ORDER = (
+    (0, 1, 2),
+    (1, 0, 2),
+    (1, 2, 0),
+    (2, 1, 0),
+    (2, 0, 1),
+    (0, 2, 1),
+)
+
+def cycle_axes(slot):
+    """Try the next full Roll/Pitch/Yaw mapping on one row.
+
+    Each click moves one step through the six mappings, and the current
+    mapping decides the next one, so the row never holds two of the same
+    angle. A picker set by hand continues the cycle from where it is.
+    """
+    global _axes_guard
+    values = tuple(_axis_values(slot))
+    if values not in AXIS_ORDER:
+        repair_axes(slot)
+        values = tuple(_axis_values(slot))
+    next_values = AXIS_ORDER[(AXIS_ORDER.index(values) + 1) % len(AXIS_ORDER)]
+    _axes_guard = True
+    try:
+        for index, value in enumerate(next_values):
+            _write_axis(slot, index, value)
+    finally:
+        _axes_guard = False
+
 axis_items = [('0', 'Roll', ''), ('1', 'Pitch', ''), ('2', 'Yaw', '')]
 sign_items = [('1', '+', ''), ('-1', '-', '')]
 
@@ -553,7 +653,7 @@ class BB_SensorSlot(bpy.types.PropertyGroup):
     )
     map_roll: bpy.props.EnumProperty(
         name="Map Roll",
-        description="Sensor angle for the bone's roll channel; picking one swaps it with the channel that already uses it",
+        description="Sensor axis for the bone's roll channel; picking one swaps it with the channel that already uses it",
         items=axis_items,
         default='0',
         update=_roll_changed,
@@ -561,7 +661,7 @@ class BB_SensorSlot(bpy.types.PropertyGroup):
     sign_roll: bpy.props.EnumProperty(name="Sign Roll", items=sign_items, default='1')
     map_pitch: bpy.props.EnumProperty(
         name="Map Pitch",
-        description="Sensor angle for the bone's pitch channel; picking one swaps it with the channel that already uses it",
+        description="Sensor axis for the bone's pitch channel; picking one swaps it with the channel that already uses it",
         items=axis_items,
         default='1',
         update=_pitch_changed,
@@ -569,7 +669,7 @@ class BB_SensorSlot(bpy.types.PropertyGroup):
     sign_pitch: bpy.props.EnumProperty(name="Sign Pitch", items=sign_items, default='1')
     map_yaw: bpy.props.EnumProperty(
         name="Map Yaw",
-        description="Sensor angle for the bone's yaw channel; picking one swaps it with the channel that already uses it",
+        description="Sensor axis for the bone's yaw channel; picking one swaps it with the channel that already uses it",
         items=axis_items,
         default='2',
         update=_yaw_changed,
@@ -773,37 +873,33 @@ class MPU_OT_StartStream(bpy.types.Operator):
                 return {'PASS_THROUGH'}
 
         while len(smoothed_data) < len(samples):
-            smoothed_data.append([0.0, 0.0, 0.0])
+            smoothed_data.append(None)
 
         for index, bone in targets:
             if index >= len(samples):
                 continue
 
-            incoming = list(samples[index])
-            if reference_data is not None and index < len(reference_data):
-                incoming = [wrap_degrees(v - r) for v, r in zip(incoming, reference_data[index])]
-
             slot = scene.bb_sensors[index]
-            r_idx, r_sign, p_idx, p_sign, y_idx, y_sign = sensor_mapping(slot)
-            smoothing = sensor_smoothing(slot)
+            reference = None
+            if reference_data is not None and index < len(reference_data):
+                reference = reference_data[index]
 
-            target_roll = incoming[r_idx] * r_sign
-            target_pitch = incoming[p_idx] * p_sign
-            target_yaw = incoming[y_idx] * y_sign
+            target = bone_quaternion(samples[index], slot, reference)
+            if target is None:
+                continue
 
             state = smoothed_data[index]
-            state[0] += (target_roll - state[0]) * smoothing
-            state[1] += (target_pitch - state[1]) * smoothing
-            state[2] += (target_yaw - state[2]) * smoothing
+            if state is None:
+                state = target
+            else:
+                moved = quat_slerp(state, target, sensor_smoothing(slot))
+                if moved is None:
+                    continue
+                state = moved
+            smoothed_data[index] = state
 
-            roll, pitch, yaw = state
-
-            bone.rotation_mode = 'XYZ'
-            bone.rotation_euler = (
-                math.radians(pitch),
-                math.radians(roll),
-                math.radians(yaw)
-            )
+            bone.rotation_mode = 'QUATERNION'
+            bone.rotation_quaternion = state
 
         tag_view3d_redraw(context)
         return {'PASS_THROUGH'}
@@ -828,6 +924,22 @@ class MPU_OT_StopStream(bpy.types.Operator):
             pass
         self.report({'INFO'}, "BoneBridge stream stopped.")
         return {'FINISHED'}
+
+class MPU_OT_CycleAxes(bpy.types.Operator):
+    bl_idname = "object.mpu_cycle_axes"
+    bl_label = "Next Axis Mapping"
+    bl_description = "Axis corrector: try the next full Roll, Pitch and Yaw mapping on this sensor"
+
+    index: bpy.props.IntProperty(name="Sensor", default=0, min=0)
+
+    def execute(self, context):
+        scene = context.scene
+        if scene is None or self.index >= len(scene.bb_sensors):
+            return {'CANCELLED'}
+        cycle_axes(scene.bb_sensors[self.index])
+        tag_view3d_redraw(context)
+        return {'FINISHED'}
+
 
 class MPU_PT_Panel(bpy.types.Panel):
     bl_label = "BoneBridge"
@@ -890,6 +1002,8 @@ class MPU_PT_Panel(bpy.types.Panel):
                 row.prop_search(slot, "bone_name", armature.pose, "bones", text="")
             else:
                 row.label(text="No armature", icon='ERROR')
+            op = row.operator("object.mpu_cycle_axes", text="Axes", icon='FILE_REFRESH')
+            op.index = index
             row = box.row(align=True)
             row.prop(slot, "smoothing_factor", text="Smooth", slider=True)
             row = box.row(align=True)
@@ -906,7 +1020,7 @@ class MPU_PT_Panel(bpy.types.Panel):
 
 start_mode_items = [
     ('REFERENCE', 'IMU Initial Pose', 'Capture IMU orientation at start'),
-    ('DIRECT', 'IMU Data Directly', 'Apply raw incoming angles straight to bone'),
+    ('DIRECT', 'IMU Data Directly', 'Apply raw incoming quaternions straight to bone'),
 ]
 
 classes = [
@@ -914,6 +1028,7 @@ classes = [
     MPU_OT_SetPort,
     MPU_OT_StartStream,
     MPU_OT_StopStream,
+    MPU_OT_CycleAxes,
     MPU_PT_Panel,
 ]
 
