@@ -19,9 +19,9 @@ The serial line is the contract: three floats per sensor at **115200 baud**, all
 
 1. **Firmware** reads the sensors, converts each fused rotation vector to degrees, and prints one line per sample: three comma-separated floats per sensor, no labels. Sensor 1 comes first, then sensor 2, and so on.
 2. **The add-on** splits the line into triplets, so the sensor count is just the number of values divided by three. A line that is not a whole number of triplets, or that carries non-numeric text, is skipped, which is how startup banners and debug logs stay out of the data. The background thread keeps only the latest line, so Blender never blocks on `readline()`.
-3. **A modal timer** fires every 20 ms while the **Rotation** channel is on, then writes each sensor's triplet to its own bone. Smoothing is shared by every sensor, and axis mapping and sign flips come from the shared controls unless a row turns on its own mapping.
-4. **Bone axes are not sensor axes.** Each bone receives `(pitch, roll, yaw)` in radians: sensor roll drives the bone's local Y, pitch drives X. Local bone axes depend on how the armature was built, so the panel gives each rotation a source channel and a sign flip. Use those controls to align the motion in Blender instead of editing the sketch.
-5. **The port is found by listening.** When no port is selected, the add-on opens every serial port at once for a couple of seconds and picks the one sending lines shaped like triplets. The scan also counts the triplets, so it learns how many sensors are on the board before a stream starts.
+3. **A modal timer** fires every 20 ms, then writes each sensor's triplet to its own bone. Each sensor is smoothed with its own factor, and every sensor row carries its own axis mapping and sign flips.
+4. **Bone axes are not sensor axes.** Each bone receives `(pitch, roll, yaw)` in radians: sensor roll drives the bone's local Y, pitch drives X. Local bone axes depend on how the armature was built, so every sensor row gives each bone rotation a source channel and a sign flip. Use those controls to align the motion in Blender instead of editing the sketch.
+5. **The port is found in the background.** Nothing has to be pressed: the add-on probes the serial ports as soon as it is enabled and keeps the one that is sending triplets, then keeps watching so a board that is plugged in later is picked up too. A board that is already found costs one port listing per poll and no probing. The 20 minute clock only runs while no board is seen, so a board that is sitting there keeps the watcher alive indefinitely. When the clock does run out, the watcher clears the port it had found and stops, so **Start Stream** can never wait on a board that is gone, and an idle Blender stops touching the ports.
 
 ## Multiple sensors and bones
 
@@ -39,18 +39,19 @@ Numbering follows wire order. The first triplet is **S1**, the second is **S2**,
 
 **Sensor Bones** in the panel holds the assignment list:
 
-- Each row has a sensor number, a **bone field**, an **Axes** toggle and a remove button.
+- Each row has a sensor number and a **bone field**, with a **Smooth** slider underneath.
 - The bone field searches the pose bones of the active armature. Select the armature in Pose Mode first, then click the field and pick a bone by name.
-- **Add Sensor** adds a row by hand. Rows are also created automatically the first time a scan or a stream reports more sensors, so plugging in a second board is enough to get a second row.
-- **Remove** deletes the row. A sensor with no bone is read and ignored, which is handy while only some sensors are mounted.
+- Rows are created from the data and live with the port: the watcher and the stream count the triplets on the line and add a row per sensor, so plugging in a second board is enough to get a second row. Unplugging the board removes its rows again. There is no Add Sensor or Remove button to press.
+- A sensor with no bone is read and ignored, which is handy while only some sensors are mounted.
 - A row whose bone no longer exists, for example after renaming the bone, is skipped rather than guessed at.
-- **Axes** gives that one sensor its own axis mapping and sign flips. It starts from whatever the shared **Axis & Sign Mapping** controls are set to, so you only change the axes that differ. Rows that leave it off keep following the shared controls.
+- **Smooth** is that sensor's own smoothing factor, from `0.01` (very smooth, very laggy) to `1.00` (no smoothing). It starts at `0.25` and stays visible while streaming, so each board can be tuned against the motion you see.
+- **Roll**, **Pitch** and **Yaw** choose which incoming channel feeds each bone rotation, and the **+/-** button beside each one flips that axis. Picking an angle that another channel already uses swaps the two, so the row always keeps one of each.
 
-Per-sensor mapping is what lets two boards mounted differently drive their bones in the same direction. Turn **Axes** on for one row and change only the channels and signs that board needs, and every other row keeps following the shared controls. Turning it back off returns that row to the shared mapping. The choices are saved with the scene, so a rigged pair keeps its alignment between sessions.
+Per-row mapping is what lets two boards mounted differently drive their bones in the same direction: give each row the channels and signs that board needs. Smoothing works the same way: every row keeps its own value, so a loose board can be calmed down without dulling the ones that are mounted well. Both live with the row, so a normal **Stop Stream** keeps them while the port is still there, and unplugging the board removes them with its rows.
 
 The bone pick is a name, not a reference, so a row keeps working after the armature is saved, reloaded or replaced, as long as a bone with that name is still there.
 
-If no row has a bone assigned, the add-on falls back to the old single-bone behavior: the active pose bone follows sensor 1. That means an existing setup keeps working with no rows at all, and rows only take over once you assign something.
+Bones only move when a row has a bone assigned. An empty row is read and ignored, so the stream never drives the active pose bone or any bone you did not pick on a row.
 
 ## Bundled firmware
 
@@ -69,7 +70,7 @@ For several boards, each sketch needs to read its own sensor and print one tripl
 
 Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bone_bridge.zip` → enable **BoneBridge**.
 
-The zip is a Blender 4.2+ extension. It carries `pyserial` in its own `wheels/` folder and puts that folder on `sys.path` when it loads, so nothing has to be installed into Blender's Python by hand. The readable source lives in `addon/bone_bridge/` if you want to read or change it.
+The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bone_bridge/` if you want to read or change it.
 
 The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab.
 
@@ -109,21 +110,20 @@ Both sketches stream at 115200 baud, which is what the add-on expects.
 
 1. Put the armature in **Pose Mode** and select it, so the bone fields can list its bones.
 2. Open the sidebar (`N`) → **BoneBridge**.
-3. **Sensor Bones** lists one row per sensor. Give each row a bone. If you have not scanned or streamed yet, press **Add Sensor** to make rows, or let the scan create them.
-4. Under **Channels**, the **Rotation** toggle switches every bone on and off at once. Turn it off to freeze the pose while the stream keeps reading, then back on to pick up the current orientation.
-5. Leave **Port** on *Select Port...* to let the add-on find the board, or pick a port yourself if you have several devices attached. **Detect** scans the ports, fills in the dropdown and reports how many sensors the board is sending.
-6. Optional: under **Axis & Sign Mapping**, choose which incoming channel feeds each bone rotation and flip any axis. Selecting a channel that is already in use swaps the two rather than duplicating it. The mapping is shared by every sensor; press **Axes** on a sensor row to give that one its own.
-7. Optional: drag the **Smoothing** factor left or right, or click it to type a value. It runs from `0.01` (very smooth, very laggy) to `1.00` (no smoothing) and starts at `0.25`. The box stays visible while streaming, so you can tune it against the motion you see.
-8. Choose what happens at the start of a stream, under **Start Behavior**:
+3. **Sensor Bones** lists one row per sensor, already sized from what the board sends. Give each row a bone.
+4. Set each row's **Smooth** value. It runs from `0.01` to `1.00` and starts at `0.25`; drag it or click it to type a value. Each sensor is filtered on its own, so a noisy board can be calmed without adding lag to the others.
+5. Leave **Port** on *No port selected* to let the add-on find the board on its own, or open the port menu and pick one if you have several devices attached. The line under it says whether it is watching the ports or has already found one.
+6. Optional: on each sensor row, choose which incoming channel feeds each bone rotation and flip any axis with **+/-**. Picking an angle that another channel already uses swaps the two, so the row always keeps a full Roll/Pitch/Yaw mapping. Every row keeps its own mapping, so two boards mounted differently can still match.
+7. Choose what happens at the start of a stream, under **Start Behavior**:
    - **IMU Initial Pose**: the orientation each sensor has at that moment becomes zero. Every bone holds its rest pose and only movement since then is applied, so you can point the sensors where the rest pose should be and then press start.
    - **IMU Data Directly**: the angles the firmware sends are written straight to the bones. Each bone jumps to its sensor's absolute orientation as soon as data arrives, and smoothing eases the jump instead of removing it.
-9. **Start Stream**. With no port selected the button reads **Start Stream (Auto Port)**: it scans first, picks the board, and starts on it. **Stop Stream** ends the session; starting again re-reads the port list.
+8. **Start Stream**. With no port selected the button reads **Start Stream (Auto Port)**: it waits for the port watcher to find the board, then starts on it. A saved port whose board has been unplugged is cleared on its own, so the button falls back to the auto path instead of failing to open it. **Stop Stream** ends the session; starting again re-reads the port list.
 
 While streaming the panel shows **Sensors on the line**, which is the count the add-on is currently reading from each incoming line.
 
-The scan opens every port, and opening a port can reset an ESP32. That is expected: the scan keeps reading until the board comes back and starts sending.
+Probing opens every port, and opening a port can reset an ESP32. That is expected: the probe keeps reading until the board comes back and starts sending.
 
-Smoothing is an exponential filter: each frame moves a bone part of the way to the newest reading instead of snapping to it. Lower is smoother but laggier, higher is snappier but noisier. Filter state is cleared when a stream starts, so every take begins from rest. Mounting matters more than filtering. A sensor taped loosely to a prop will shimmy no matter what.
+Smoothing is an exponential filter: each frame moves a bone part of the way to the newest reading instead of snapping to it. Lower is smoother but laggier, higher is snappier but noisier. Every sensor has its own factor, so two boards that shake differently can be tuned separately. Filter state is cleared when a stream starts, so every take begins from rest. Mounting matters more than filtering. A sensor taped loosely to a prop will shimmy no matter what.
 
 Start Behavior is read when you press **Start Stream**, so pick it before starting. In *IMU Initial Pose* mode each offset is taken from the first sample that arrives after start, not from the pose the bone already had, and the bones hold still until that sample lands.
 
@@ -164,20 +164,22 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 
 | Symptom | Cause / fix |
 | --- | --- |
-| "No Ports Found" | Charge-only USB cable, or missing driver. Many ESP32-S3 boards need CP210x or CH340 drivers. |
+| No ports in the port menu | Charge-only USB cable, or missing driver. Many ESP32-S3 boards need CP210x or CH340 drivers. |
 | `Serial error: could not open port ...` | The port is held by another program, usually the Arduino Serial Monitor or Plotter. Close it. |
-| "No BoneBridge device found" | Nothing on any port is sending sample lines. Check the Serial Monitor, confirm the **USB CDC On Boot** setting, and make sure the sketch prints bare comma-separated numbers with no labels. |
-| `ModuleNotFoundError: No module named 'serial'` | The bundled wheel did not come along with the install, usually because an older zip was enabled. Reinstall `addon/bone_bridge.zip`, restart Blender, and if it still fails use [If `pyserial` still will not load](#if-pyserial-still-will-not-load). |
+| "No BoneBridge board answered on any port" | Nothing on any port is sending sample lines. Check the Serial Monitor, confirm the **USB CDC On Boot** setting, and make sure the sketch prints bare comma-separated numbers with no labels. |
+| "Auto detect: paused" | The watcher stopped after 20 minutes with no board seen, and cleared the port it had found. Press **Start Stream** to start it again. |
+| `ModuleNotFoundError: No module named 'serial'` | The add-on could not load its bundled wheel, usually because the zip was installed without its `wheels` folder. Reinstall `addon/bone_bridge.zip`, restart Blender, and if it still fails use [If `pyserial` still will not load](#if-pyserial-still-will-not-load). |
 | `import serial` works in a terminal but not in Blender | The add-on does not use a system Python, so a copy installed there does not help. The zip brings its own copy, so reinstall it. |
 | Port listed, nothing moves | `USB CDC On Boot` is disabled, or it is the wrong port. Open the Serial Monitor at 115200 to see whether numbers arrive, then close it. |
-| Bone never moves | Armature is not in Pose Mode, the row has no bone, the named bone does not exist, or the **Rotation** channel is off. |
-| Only one bone moves | The other rows have no bone assigned. The add-on falls back to the active pose bone when no row is assigned. |
-| An extra sensor row appeared | The sketch prints more triplets than you have sensors. Delete the extra row or trim the sketch's output to one triplet per sensor. |
+| Bone never moves | Armature is not in Pose Mode, the row has no bone, or the named bone does not exist. |
+| Only one bone moves | The other rows have no bone assigned, so they are ignored. Pick a bone in each row. |
+| An extra sensor row appeared | The sketch prints more triplets than you have sensors. Trim the sketch's output to one triplet per sensor, because the rows follow the line. |
+| Rows vanished after unplugging | Expected: sensor rows follow the board's port, and a stream ends when its port disappears. Plug the board back in and start again. |
 | Sensors on the line shows 0 or 1 | The line is not a clean multiple of three, so it is being dropped. Count the values in the Serial Monitor. |
 | Rows swapped between bones | Rows follow wire order. Row 1 is the first triplet on the line, so swap the bone fields or reorder the sketch's output. |
-| Wrong axes / mirrored motion | Fix it with Axis & Sign Mapping, or turn on **Axes** on that sensor row so that board is mapped on its own. |
+| Wrong axes / mirrored motion | Fix it with the **Roll**, **Pitch** and **Yaw** channels and their **+/-** buttons on that sensor row. Picking an angle another channel already uses swaps the two channels, so the row stays a full mapping. |
 | Bone stays at rest while the sensor moves | **Start Behavior** is on *IMU Initial Pose* and the IMU has barely moved since start. The offset is taken from the first sample after start, so keep the sensor still in the rest pose for a moment, or use *IMU Data Directly*. |
-| Jittery motion | Mount the sensors rigidly, lower the **Smoothing** factor, or add a `delay(20)` to the sketch's loop for a lower sample rate. |
+| Jittery motion | Mount the sensors rigidly, lower the **Smooth** value on that sensor's row, or add a `delay(20)` to the sketch's loop for a lower sample rate. |
 
 ### If `pyserial` still will not load
 
@@ -198,13 +200,13 @@ The snippet asks Blender where its Python lives, then installs `pyserial` into B
 
 - [x] BNO085 on ESP32-S3 over I2C
 - [x] BNO085 on ESP32-S3 over SPI
-- [x] Automatic port detection
+- [x] Automatic port detection, running in the background with an idle cutoff
+- [x] Sensor rows sized from the data, so nothing has to be added by hand
 - [x] Several sensors driving several bones
-- [x] Axis remapping with per-axis sign flips
-- [x] Smoothing exposed in the panel
+- [x] Axis remapping with per-axis sign flips, per sensor
+- [x] Axis pickers that swap instead of leaving duplicate channels
+- [x] Per-sensor smoothing
 - [x] Start Behavior: IMU initial pose or direct data
-- [x] Rotation toggled on and off while streaming
-- [x] Per-sensor axis mapping
 - [ ] Bake the live stream to keyframes
 - [ ] Quaternion transport (no gimbal lock)
 - [ ] Baud rate and sensor address exposed in the panel
