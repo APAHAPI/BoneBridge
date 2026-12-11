@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BoneBridge",
     "author": "BoneBridge contributors",
-    "version": (1, 8, 0),
+    "version": (1, 8, 2),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge",
     "description": "Drives pose bone rotation from one or more IMU sensors streamed over serial",
@@ -75,11 +75,20 @@ DEFAULT_SMOOTHING = 0.25
 BAUD_RATE = 115200
 
 # Automatic port detection, one watcher for the whole session
-AUTO_PROBE_TIMEOUT = 2.5
-AUTO_MIN_LINES = 3
-AUTO_ENOUGH_LINES = 20
-AUTO_POLL_INTERVAL = 2.0
-AUTO_RETRY_INTERVAL = 5.0
+# A port that sends no bytes is dropped at once, so a port from another
+# device costs one short look and never delays the board
+AUTO_EMPTY_TIMEOUT = 0.6
+# A port that sends bytes but no samples gets this long to prove itself
+AUTO_READ_TIMEOUT = 2.0
+AUTO_MIN_LINES = 2
+AUTO_ENOUGH_LINES = 3
+# A port is tested this many times before the watcher leaves it alone
+AUTO_PORT_TRIES = 2
+# Ports are listed this often while the watcher looks for a board
+AUTO_POLL_INTERVAL = 0.5
+# A board that is already found is checked for unplug this often
+AUTO_WATCH_INTERVAL = 1.0
+AUTO_UI_INTERVAL = 0.2
 # Stop watching after this long without a board so an idle Blender stays quiet
 AUTO_IDLE_TIMEOUT = 20 * 60.0
 # A quaternion component stays at or below this after normalization
@@ -96,6 +105,9 @@ auto_watch_active = False
 auto_watch_thread = None
 auto_last_seen = 0.0
 auto_pending = False
+auto_ports = []
+auto_gone = []
+auto_tries = {}
 detected_port = ""
 detected_sensors = 0
 
@@ -141,34 +153,52 @@ def list_serial_devices():
     """Every serial port name the system reports right now."""
     return [port.device for port in list_serial_ports()]
 
-def probe_port(device, baud=BAUD_RATE, timeout=AUTO_PROBE_TIMEOUT):
-    """Count samples on one port and report the widest sensor count seen."""
-    deadline = time.monotonic() + timeout
+def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT):
+    """Look for samples on one port and report what it sends.
+
+    Returns (lines, sensors, sent_bytes). A port that sends no bytes is left
+    after AUTO_EMPTY_TIMEOUT seconds, so a port from another device costs one
+    short look and never holds the board back.
+    """
     connection = None
     good = 0
     sensors = 0
+    sent = False
     try:
         connection = serial.Serial()
         connection.port = device
         connection.baudrate = baud
-        connection.timeout = 0.1
+        connection.timeout = 0.05
         try:
             # Leave the control lines low so opening the port does not reset the board
             connection.dtr = False
             connection.rts = False
         except Exception:
             pass
-        while good < AUTO_ENOUGH_LINES and time.monotonic() < deadline:
+        try:
+            connection.open()
+        except Exception:
+            # A board that is still coming back can refuse the port for a moment
+            time.sleep(0.1)
             try:
-                if not connection.is_open:
-                    connection.open()
+                connection.open()
+            except Exception:
+                return 0, 0, False
+
+        # The empty clock starts after open, because a slow driver open is not
+        # the same thing as a port that sends nothing
+        empty_deadline = time.monotonic() + AUTO_EMPTY_TIMEOUT
+        deadline = time.monotonic() + timeout
+        while good < AUTO_ENOUGH_LINES and time.monotonic() < deadline:
+            if not sent and time.monotonic() >= empty_deadline:
+                break
+            try:
                 raw = connection.readline()
             except Exception:
-                # A native USB board drops off the bus for a moment when it resets
-                time.sleep(0.2)
-                continue
+                break
             if not raw:
                 continue
+            sent = True
             values = parse_line(raw.decode('utf-8', errors='ignore').strip())
             if values is not None and all(abs(v) <= MAX_QUAT for v in values):
                 good += 1
@@ -179,31 +209,39 @@ def probe_port(device, baud=BAUD_RATE, timeout=AUTO_PROBE_TIMEOUT):
                 connection.close()
         except Exception:
             pass
-    return good, sensors
+    return good, sensors, sent
 
-def _probe_worker(device, results):
-    results[device] = probe_port(device)
+def probe_devices(devices, timeout=AUTO_READ_TIMEOUT):
+    """Probe every port at once and return the first one sending samples.
 
-def probe_devices(devices, timeout=AUTO_PROBE_TIMEOUT):
-    """Probe every port at once and return the one sending the most samples."""
-    results = {device: (0, 0) for device in devices}
-    threads = []
+    Every port drops out by itself when it sends no bytes, so a silent port
+    never holds the board back. The wait ends as soon as one port sends enough
+    samples, or as soon as every probe has finished.
+    """
+    results = {}
+    lock = threading.Lock()
+    done = threading.Event()
+    pending = [len(devices)]
+
+    def worker(device):
+        count, sensors, _sent = probe_port(device)
+        with lock:
+            results[device] = (count, sensors)
+            pending[0] -= 1
+            if count >= AUTO_ENOUGH_LINES or pending[0] <= 0:
+                done.set()
+
     for device in devices:
-        thread = threading.Thread(target=_probe_worker, args=(device, results), daemon=True)
-        thread.start()
-        threads.append(thread)
+        threading.Thread(target=worker, args=(device,), daemon=True).start()
 
-    # Never let one stuck driver hold the whole probe open
-    deadline = time.monotonic() + timeout + 2.0
-    for thread in threads:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        thread.join(remaining)
+    # A stuck driver must not hold detection open
+    done.wait(timeout + 0.5)
 
+    with lock:
+        found = dict(results)
     best_device, best_count, best_sensors = "", 0, 0
-    for device in sorted(results):
-        count, sensors = results[device]
+    for device in sorted(found):
+        count, sensors = found[device]
         if count > best_count:
             best_device, best_count, best_sensors = device, count, sensors
     if best_count < AUTO_MIN_LINES:
@@ -211,75 +249,90 @@ def probe_devices(devices, timeout=AUTO_PROBE_TIMEOUT):
     return best_device, best_sensors
 
 def _auto_detect_worker():
-    """Watch the serial ports and keep the board's port known.
+    """Find the board's port once, then watch only for a change.
 
-    The loop probes when the port list changes or every AUTO_RETRY_INTERVAL
-    while no board answers, so a board that is already found costs nothing but
-    a port listing per poll. The idle clock restarts whenever the board is
-    still plugged in or while a stream runs, so it only runs out after
-    AUTO_IDLE_TIMEOUT seconds with no board seen at all. The loop then clears
-    the port it left behind and stops, and the next Start Stream starts it
-    again.
+    Each port is tested when it first appears. A port that sends no samples
+    is dropped after AUTO_PORT_TRIES short looks, so a port from another
+    device never slows the board down again. A port that leaves the list is
+    tested fresh when it comes back, so unplugging and replugging the board
+    starts over. The idle clock restarts whenever the board is still plugged
+    in or while a stream runs, so it only runs out after AUTO_IDLE_TIMEOUT
+    seconds with no board seen at all. The loop then clears the port it left
+    behind and stops, and the next Start Stream starts it again.
     """
     global auto_watch_active, auto_last_seen, auto_pending
+    global auto_ports, auto_gone, auto_tries
     global detected_port, detected_sensors
 
-    known = []
-    last_probe = 0.0
+    known = None
     while auto_watch_active:
         if serial is None:
             break
 
-        if streaming_active:
-            # The stream owns the port, so the board is plainly still there
-            auto_last_seen = time.monotonic()
-            time.sleep(AUTO_POLL_INTERVAL)
-            continue
-
         devices = list_serial_devices()
-        changed = devices != known
+        auto_ports = devices
+        if known is None:
+            known = devices
+        if known != devices:
+            gone = [device for device in known if device not in devices]
+            if gone:
+                auto_gone = gone
+                auto_pending = True
         known = devices
+
+        # A port that left the bus gets a fresh start when it returns
+        for device in list(auto_tries):
+            if device not in devices:
+                del auto_tries[device]
 
         if detected_port:
             if detected_port in devices:
-                # Still plugged in, so the idle countdown keeps starting over
                 auto_last_seen = time.monotonic()
             else:
                 # Its port is gone, so the timer can clear it and its rows
                 detected_port, detected_sensors = "", 0
                 auto_pending = True
 
-        if not detected_port and devices and (changed or time.monotonic() - last_probe >= AUTO_RETRY_INTERVAL):
-            last_probe = time.monotonic()
-            port, sensors = probe_devices(devices)
-            if port:
-                detected_port, detected_sensors = port, sensors
-                auto_last_seen = time.monotonic()
-                auto_pending = True
+        if streaming_active:
+            # The stream owns the port, so the board is plainly still there
+            auto_last_seen = time.monotonic()
+            time.sleep(AUTO_WATCH_INTERVAL)
+            continue
+
+        if not detected_port:
+            fresh = [
+                device for device in devices
+                if auto_tries.get(device, 0) < AUTO_PORT_TRIES
+            ]
+            if fresh:
+                port, sensors = probe_devices(fresh)
+                if port:
+                    detected_port, detected_sensors = port, sensors
+                    auto_last_seen = time.monotonic()
+                    auto_pending = True
+                else:
+                    for device in fresh:
+                        auto_tries[device] = auto_tries.get(device, 0) + 1
 
         if time.monotonic() - auto_last_seen >= AUTO_IDLE_TIMEOUT:
             break
 
-        time.sleep(AUTO_POLL_INTERVAL)
-
-    # Shut down cleanly: forget a port whose board has gone, so Start Stream
-    # never tries to open it
-    auto_watch_active = False
-    if detected_port and detected_port not in list_serial_devices():
-        detected_port, detected_sensors = "", 0
+        time.sleep(AUTO_WATCH_INTERVAL if detected_port else AUTO_POLL_INTERVAL)
 
 def _auto_apply_timer():
     """Main-thread timer that adopts the port the watcher found.
 
     It also forgets a port whose board has gone and drops the sensor rows that
-    board left behind, so an unplug leaves nothing stale in the panel. It runs
-    until the watcher stops, then makes a last pass and unregisters itself.
+    board left behind, so an unplug leaves nothing stale in the panel. The
+    watcher publishes the port list, so this timer never blocks on the ports.
     """
-    global auto_pending, detected_port, detected_sensors, latest_samples
+    global auto_pending, auto_gone, detected_port, detected_sensors, latest_samples
 
     wm = getattr(bpy.context, "window_manager", None)
     pending = auto_pending
     auto_pending = False
+    gone = auto_gone
+    auto_gone = []
 
     if wm is not None and not streaming_active:
         scene = getattr(bpy.context, "scene", None)
@@ -287,20 +340,17 @@ def _auto_apply_timer():
             current = wm.mpu_com_port
         except Exception:
             current = ""
-        devices = list_serial_devices()
 
-        if pending and detected_port:
+        if pending and detected_port and (current in ("", "NONE") or current not in auto_ports):
             # Take over an empty choice or a port that is no longer there, so
             # a port picked by hand is left alone
-            if current in ("", "NONE") or current not in devices:
-                try:
-                    wm.mpu_com_port = detected_port
-                except Exception:
-                    pass
-                current = detected_port
+            try:
+                wm.mpu_com_port = detected_port
+            except Exception:
+                pass
             if scene is not None and detected_sensors:
                 ensure_slots(scene, detected_sensors)
-        elif current not in ("", "NONE") and current not in devices:
+        elif current not in ("", "NONE") and current in gone:
             # The board was unplugged: drop its port and the rows it left
             try:
                 wm.mpu_com_port = ""
@@ -312,26 +362,29 @@ def _auto_apply_timer():
                 clear_slots(scene)
 
     if auto_watch_active:
-        return AUTO_POLL_INTERVAL
+        return AUTO_UI_INTERVAL
     return None
 
 def _ensure_auto_timer():
     if not bpy.app.timers.is_registered(_auto_apply_timer):
-        bpy.app.timers.register(_auto_apply_timer, first_interval=1.0, persistent=True)
+        bpy.app.timers.register(_auto_apply_timer, first_interval=0.1, persistent=True)
 
 def start_auto_detect():
     """Start watching the ports so the board's port stays known."""
-    global auto_watch_active, auto_watch_thread, auto_last_seen, auto_pending
+    global auto_watch_active, auto_watch_thread, auto_last_seen, auto_pending, auto_gone
 
     if serial is None:
         return False
 
     _ensure_auto_timer()
+    # A manual start tests every port again, even one that was dropped
+    auto_tries.clear()
     if auto_watch_active and auto_watch_thread is not None and auto_watch_thread.is_alive():
         return True
 
     auto_watch_active = True
     auto_pending = False
+    auto_gone = []
     auto_last_seen = time.monotonic()
     auto_watch_thread = threading.Thread(target=_auto_detect_worker, daemon=True)
     auto_watch_thread.start()
@@ -433,19 +486,75 @@ def quat_slerp(a, b, t):
     second = math.sin(t * theta) / sin_theta
     return tuple(a[i] * first + b[i] * second for i in range(4))
 
+def quat_from_matrix(matrix):
+    """Return the unit quaternion of a 3x3 rotation matrix."""
+    trace = matrix[0][0] + matrix[1][1] + matrix[2][2]
+    if trace > 0.0:
+        scale = math.sqrt(trace + 1.0) * 2.0
+        w = 0.25 * scale
+        x = (matrix[2][1] - matrix[1][2]) / scale
+        y = (matrix[0][2] - matrix[2][0]) / scale
+        z = (matrix[1][0] - matrix[0][1]) / scale
+    elif matrix[0][0] > matrix[1][1] and matrix[0][0] > matrix[2][2]:
+        scale = math.sqrt(1.0 + matrix[0][0] - matrix[1][1] - matrix[2][2]) * 2.0
+        w = (matrix[2][1] - matrix[1][2]) / scale
+        x = 0.25 * scale
+        y = (matrix[0][1] + matrix[1][0]) / scale
+        z = (matrix[0][2] + matrix[2][0]) / scale
+    elif matrix[1][1] > matrix[2][2]:
+        scale = math.sqrt(1.0 + matrix[1][1] - matrix[0][0] - matrix[2][2]) * 2.0
+        w = (matrix[0][2] - matrix[2][0]) / scale
+        x = (matrix[0][1] + matrix[1][0]) / scale
+        y = 0.25 * scale
+        z = (matrix[1][2] + matrix[2][1]) / scale
+    else:
+        scale = math.sqrt(1.0 + matrix[2][2] - matrix[0][0] - matrix[1][1]) * 2.0
+        w = (matrix[1][0] - matrix[0][1]) / scale
+        x = (matrix[0][2] + matrix[2][0]) / scale
+        y = (matrix[1][2] + matrix[2][1]) / scale
+        z = 0.25 * scale
+    return quat_normalize((w, x, y, z))
+
+def axis_quaternion(slot):
+    """The rotation that turns sensor axes into the bone axes of one row.
+
+    The pickers and signs are a signed permutation. A permutation with a
+    negative determinant mirrors the frame, so it is not a rotation. The
+    negated matrix has the same axes and is a real rotation, which keeps
+    combined rotations in the same order.
+    """
+    r_idx, r_sign, p_idx, p_sign, y_idx, y_sign = sensor_mapping(slot)
+    order = (p_idx, r_idx, y_idx)
+    signs = [p_sign, r_sign, y_sign]
+    inversions = 0
+    for first in range(3):
+        for second in range(first + 1, 3):
+            if order[first] > order[second]:
+                inversions += 1
+    determinant = signs[0] * signs[1] * signs[2]
+    if inversions % 2:
+        determinant = -determinant
+    if determinant < 0.0:
+        signs = [-value for value in signs]
+    matrix = [[0.0, 0.0, 0.0] for _ in range(3)]
+    for row in range(3):
+        matrix[row][order[row]] = signs[row]
+    return quat_from_matrix(matrix)
+
 def axis_remap(q, slot):
     """Move one sensor quaternion into the bone axes of one row.
 
-    The three pickers choose which sensor quaternion component feeds each
-    bone rotation channel, and the sign buttons flip that component.
+    The pickers and signs build a signed axis swap, and the whole quaternion
+    is turned by it. A component swap alone breaks when two rotations
+    combine, because a quaternion component is not an independent angle.
     """
-    r_idx, r_sign, p_idx, p_sign, y_idx, y_sign = sensor_mapping(slot)
-    return (
-        q[0],
-        q[1 + p_idx] * p_sign,
-        q[1 + r_idx] * r_sign,
-        q[1 + y_idx] * y_sign,
-    )
+    q = quat_normalize(q)
+    if q is None:
+        return None
+    axis = axis_quaternion(slot)
+    if axis is None:
+        return None
+    return quat_normalize(quat_multiply(quat_multiply(axis, q), quat_conjugate(axis)))
 
 def bone_quaternion(sample, slot, reference=None):
     """The quaternion one bone takes from one sensor reading.
