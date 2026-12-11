@@ -14,6 +14,7 @@ import types
 import unittest
 
 SAMPLE = b"1.00000,0.00000,0.00000,0.00000\r\n"
+THREE = b"1,0,0,0,1,0,0,0,1,0,0,0\r\n"
 
 
 class _Props:
@@ -89,15 +90,16 @@ class FakeSerial:
         if self.module.next_read.get(self.port, 0.0) > now:
             return b""
         self.module.next_read[self.port] = now + 0.02
-        return SAMPLE
+        return self.module.line
 
 
 class FakeSerialModule:
     """A pyserial stand-in with a fixed set of ports."""
 
-    def __init__(self, sends):
+    def __init__(self, sends, line=SAMPLE):
         self.sends = dict(sends)
         self.next_read = {}
+        self.line = line
 
     def Serial(self):
         return FakeSerial(self)
@@ -114,6 +116,12 @@ class DetectionTest(unittest.TestCase):
         self.addon.auto_gone = []
         self.addon.auto_tries = {}
         self.addon.auto_last_seen = time.monotonic()
+        self.addon.preview_port = ""
+        self.addon.preview_sensors = 0
+        self.addon.preview_pending = False
+        self.addon.preview_token = 0
+        self.addon.preview_stop = None
+        self.addon.preview_done = None
 
     def test_matching_port_ends_the_probe_at_once(self):
         self.addon.serial = FakeSerialModule({"COM3": False, "COM17": True})
@@ -153,6 +161,16 @@ class DetectionTest(unittest.TestCase):
             self.addon.auto_watch_active = False
             thread.join(3.0)
         self.assertEqual(calls.count("COM3"), self.addon.AUTO_PORT_TRIES)
+
+    def test_preview_publishes_the_sensor_count(self):
+        self.addon.serial = FakeSerialModule({"COM17": True}, line=THREE)
+        self.addon.preview_port_once("COM17")
+        deadline = time.monotonic() + 3.0
+        while self.addon.preview_pending and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.addon.preview_pending)
+        self.assertEqual(self.addon.preview_port, "COM17")
+        self.assertEqual(self.addon.preview_sensors, 3)
 
     def test_new_port_is_found_after_a_silent_port(self):
         self.addon.serial = FakeSerialModule({"COM3": False, "COM17": True})

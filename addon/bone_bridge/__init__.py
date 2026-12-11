@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BoneBridge",
     "author": "BoneBridge contributors",
-    "version": (1, 8, 2),
+    "version": (1, 8, 4),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge",
     "description": "Drives pose bone rotation from one or more IMU sensors streamed over serial",
@@ -69,7 +69,10 @@ latest_samples = []
 
 # Smoothing state, one (w, x, y, z) quaternion or None per sensor
 smoothed_data = []
-DEFAULT_SMOOTHING = 0.25
+# The Smooth slider is a smoothness amount: a high value moves slowly
+# and smooth, a low value follows the sensor fast. 0.75 gives a 0.25
+# step per tick, which is the feel the old 0.25 factor had.
+DEFAULT_SMOOTHING = 0.75
 
 # The sketch's serial line runs at this rate
 BAUD_RATE = 115200
@@ -111,11 +114,22 @@ auto_tries = {}
 detected_port = ""
 detected_sensors = 0
 
-# Stream start behavior
+# A port picked by hand is read once, so its rows appear before
+# Start Stream without opening the port a second time
+preview_port = ""
+preview_sensors = 0
+preview_pending = False
+preview_token = 0
+preview_stop = None
+preview_done = None
+
+# Stream start: every stream captures one orientation per sensor after
+# the capture delay, and every bone moves relative to that orientation
 sample_count = 0
 reference_data = None
-reference_after = 0
+reference_due = 0.0
 capture_reference = False
+DEFAULT_START_DELAY = 3
 
 def parse_line(line):
     """Return the floats on a serial line, or None when it is not a sample.
@@ -153,7 +167,7 @@ def list_serial_devices():
     """Every serial port name the system reports right now."""
     return [port.device for port in list_serial_ports()]
 
-def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT):
+def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT, stop=None):
     """Look for samples on one port and report what it sends.
 
     Returns (lines, sensors, sent_bytes). A port that sends no bytes is left
@@ -178,6 +192,8 @@ def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT):
         try:
             connection.open()
         except Exception:
+            if stop is not None and stop.is_set():
+                return 0, 0, False
             # A board that is still coming back can refuse the port for a moment
             time.sleep(0.1)
             try:
@@ -190,6 +206,8 @@ def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT):
         empty_deadline = time.monotonic() + AUTO_EMPTY_TIMEOUT
         deadline = time.monotonic() + timeout
         while good < AUTO_ENOUGH_LINES and time.monotonic() < deadline:
+            if stop is not None and stop.is_set():
+                break
             if not sent and time.monotonic() >= empty_deadline:
                 break
             try:
@@ -211,7 +229,7 @@ def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT):
             pass
     return good, sensors, sent
 
-def probe_devices(devices, timeout=AUTO_READ_TIMEOUT):
+def probe_devices(devices, timeout=AUTO_READ_TIMEOUT, stop=None):
     """Probe every port at once and return the first one sending samples.
 
     Every port drops out by itself when it sends no bytes, so a silent port
@@ -224,7 +242,7 @@ def probe_devices(devices, timeout=AUTO_READ_TIMEOUT):
     pending = [len(devices)]
 
     def worker(device):
-        count, sensors, _sent = probe_port(device)
+        count, sensors, _sent = probe_port(device, stop=stop)
         with lock:
             results[device] = (count, sensors)
             pending[0] -= 1
@@ -247,6 +265,66 @@ def probe_devices(devices, timeout=AUTO_READ_TIMEOUT):
     if best_count < AUTO_MIN_LINES:
         return "", 0
     return best_device, best_sensors
+
+def cancel_port_preview():
+    """Stop the one-time look at a picked port and free the port."""
+    global preview_token, preview_pending, preview_stop
+    preview_token += 1
+    preview_pending = False
+    if preview_stop is not None:
+        preview_stop.set()
+    preview_stop = None
+
+def stop_port_preview(device):
+    """End a look at this port and wait until the port is closed."""
+    global preview_sensors, preview_stop, preview_done
+    if preview_port != device or preview_stop is None:
+        return
+    stop = preview_stop
+    done = preview_done
+    cancel_port_preview()
+    if done is not None:
+        # The read loop checks the stop flag every 0.05 seconds
+        done.wait(1.0)
+
+def preview_port_once(device):
+    """Read a picked port once and publish its sensor count."""
+    global preview_port, preview_sensors, preview_pending
+    global preview_token, preview_stop, preview_done
+
+    cancel_port_preview()
+    token = preview_token
+    stop = threading.Event()
+    done = threading.Event()
+    preview_stop = stop
+    preview_done = done
+    preview_port = device
+    preview_sensors = 0
+    preview_pending = True
+    # The timer adds the rows on the main thread, so the scene is never
+    # touched from this worker
+    _ensure_auto_timer()
+
+    def worker():
+        global preview_sensors, preview_pending
+        try:
+            found, sensors = "", 0
+            for _ in range(AUTO_PORT_TRIES):
+                found, sensors = probe_devices([device], stop=stop)
+                if found or stop.is_set():
+                    break
+            if preview_token == token and not stop.is_set():
+                if found == device:
+                    preview_sensors = sensors
+                preview_pending = False
+        except Exception:
+            # Never leave the panel waiting on a read that failed
+            if preview_token == token:
+                preview_pending = False
+        finally:
+            done.set()
+
+    threading.Thread(target=worker, daemon=True).start()
 
 def _auto_detect_worker():
     """Find the board's port once, then watch only for a change.
@@ -327,6 +405,7 @@ def _auto_apply_timer():
     watcher publishes the port list, so this timer never blocks on the ports.
     """
     global auto_pending, auto_gone, detected_port, detected_sensors, latest_samples
+    global preview_sensors, preview_pending
 
     wm = getattr(bpy.context, "window_manager", None)
     pending = auto_pending
@@ -340,6 +419,15 @@ def _auto_apply_timer():
             current = wm.mpu_com_port
         except Exception:
             current = ""
+
+        if scene is not None:
+            # Rows follow the line of the port in the panel, so they are
+            # ready before the stream starts
+            if preview_port and preview_sensors and current == preview_port:
+                ensure_slots(scene, preview_sensors)
+                tag_view3d_redraw(bpy.context)
+            if detected_port and detected_sensors and (current in ("", "NONE") or current == detected_port):
+                ensure_slots(scene, detected_sensors)
 
         if pending and detected_port and (current in ("", "NONE") or current not in auto_ports):
             # Take over an empty choice or a port that is no longer there, so
@@ -361,7 +449,7 @@ def _auto_apply_timer():
             if scene is not None:
                 clear_slots(scene)
 
-    if auto_watch_active:
+    if auto_watch_active or preview_pending:
         return AUTO_UI_INTERVAL
     return None
 
@@ -441,8 +529,14 @@ def sensor_mapping(slot):
     )
 
 def sensor_smoothing(slot):
-    """Smoothing factor for one sensor row, clamped to the usable range."""
-    return max(0.01, min(1.0, slot.smoothing_factor))
+    """Step toward the newest reading, as a fraction of the remaining arc.
+
+    The slider is a smoothness amount: a high value moves a bone slowly
+    and smooth, and a low value follows the sensor fast. The step keeps a
+    floor so a bone always reaches the target in the end.
+    """
+    smooth = max(0.01, min(1.0, slot.smoothing_factor))
+    return max(0.02, 1.0 - smooth)
 
 def quat_normalize(q):
     """Return a unit quaternion, or None when its length is too small."""
@@ -786,7 +880,7 @@ class BB_SensorSlot(bpy.types.PropertyGroup):
     sign_yaw: bpy.props.EnumProperty(name="Sign Yaw", items=sign_items, default='1')
     smoothing_factor: bpy.props.FloatProperty(
         name="Smoothing",
-        description="How much of each new reading this sensor's bone takes per frame",
+        description="Higher is smoother and slower, lower follows the sensor faster",
         default=DEFAULT_SMOOTHING,
         min=0.01,
         max=1.0,
@@ -806,6 +900,8 @@ class MPU_OT_SetPort(bpy.types.Operator):
 
     def execute(self, context):
         context.window_manager.mpu_com_port = self.port
+        if self.port:
+            preview_port_once(self.port)
         return {'FINISHED'}
 
 class MPU_OT_StartStream(bpy.types.Operator):
@@ -818,10 +914,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
     _last_rx = 0.0
     _next_port_check = 0.0
     _seen_samples = 0
+    _start_delay = 0
 
     def _open_port(self, context, port):
         global streaming_active, stream_lost, ser_connection, latest_samples
-        global smoothed_data, reference_data, capture_reference, reference_after
+        global smoothed_data, reference_data, capture_reference, reference_due
 
         try:
             if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
@@ -838,12 +935,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
         self._seen_samples = sample_count
         threading.Thread(target=serial_worker, args=(port, BAUD_RATE), daemon=True).start()
 
-        wm = context.window_manager
         smoothed_data = []
         reference_data = None
-        reference_after = sample_count
-        capture_reference = wm.start_pose_mode == 'REFERENCE'
-        self.report({'INFO'}, f"BoneBridge stream started on {port}.")
+        reference_due = time.monotonic() + self._start_delay
+        capture_reference = True
+        self.report({'INFO'}, f"BoneBridge stream started on {port}, capture pose in {self._start_delay} s.")
 
     def _remove_timer(self, context):
         if self._timer is not None:
@@ -890,9 +986,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
             return {'CANCELLED'}
 
         wm = context.window_manager
+        self._start_delay = max(0, int(wm.bb_start_delay))
         devices = list_serial_devices()
         port = wm.mpu_com_port if wm.mpu_com_port in devices else ""
         if port:
+            stop_port_preview(port)
             self._state = 'STREAMING'
             self._open_port(context, port)
         else:
@@ -973,11 +1071,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
             return {'PASS_THROUGH'}
 
         if capture_reference:
-            if sample_count > reference_after:
+            if now >= reference_due:
                 reference_data = [tuple(s) for s in samples]
                 capture_reference = False
             else:
-                # Hold the rest pose until a sample taken after start arrives
+                # Hold the rest pose until the capture delay ends
                 tag_view3d_redraw(context)
                 return {'PASS_THROUGH'}
 
@@ -1070,6 +1168,11 @@ class MPU_PT_Panel(bpy.types.Panel):
 
         if streaming_active:
             layout.operator("object.mpu_stop_stream", icon='PAUSE', text="Stop Stream")
+            if capture_reference:
+                remaining = max(0, int(math.ceil(reference_due - time.monotonic())))
+                layout.label(text=f"Hold the pose, capture in {remaining} s", icon='SORTTIME')
+            else:
+                layout.label(text="Start pose captured, movement is live", icon='CHECKMARK')
             layout.label(text="Status: Streaming Active...", icon='REC')
             layout.label(text=f"Sensors on the line: {len(latest_samples)}", icon='DRIVER')
             layout.label(text=f"Port: {wm.mpu_com_port}", icon='PLUGIN')
@@ -1080,16 +1183,17 @@ class MPU_PT_Panel(bpy.types.Panel):
                 "object.mpu_set_port", "port",
                 text=wm.mpu_com_port or "No port selected",
             )
-            if auto_watch_active:
+            if preview_pending and preview_port == wm.mpu_com_port:
+                layout.label(text="Reading the port for sensors", icon='SORTTIME')
+            elif auto_watch_active:
                 layout.label(text="Auto detect: watching the ports", icon='SORTTIME')
             elif detected_port:
                 layout.label(text="Auto detect: board found", icon='CHECKMARK')
             else:
                 layout.label(text="Auto detect: paused, no board for 20 min", icon='PAUSE')
 
-            box = layout.box()
-            box.label(text="Start Behavior", icon='POSE_HLT')
-            box.prop(wm, "start_pose_mode", expand=True)
+            row = layout.row(align=True)
+            row.prop(wm, "bb_start_delay", text="Capture Delay (s)")
 
             if wm.mpu_com_port and wm.mpu_com_port != "NONE":
                 layout.operator("object.mpu_start_stream", icon='PLAY', text="Start Stream")
@@ -1126,11 +1230,6 @@ class MPU_PT_Panel(bpy.types.Panel):
             row.prop(slot, "sign_yaw", text="")
         if armature is None:
             box.label(text="Select an armature to pick bones", icon='INFO')
-
-start_mode_items = [
-    ('REFERENCE', 'IMU Initial Pose', 'Capture IMU orientation at start'),
-    ('DIRECT', 'IMU Data Directly', 'Apply raw incoming quaternions straight to bone'),
-]
 
 classes = [
     BB_SensorSlot,
@@ -1169,10 +1268,12 @@ def _on_load_post(*args):
     _schedule_axis_repair()
 
 def register():
-    bpy.types.WindowManager.start_pose_mode = bpy.props.EnumProperty(
-        name="Start Behavior",
-        items=start_mode_items,
-        default='DIRECT'
+    bpy.types.WindowManager.bb_start_delay = bpy.props.IntProperty(
+        name="Pose Capture Delay",
+        description="Seconds to wait after Start Stream before the start pose is captured",
+        default=DEFAULT_START_DELAY,
+        min=0,
+        max=60,
     )
     # A string, not a dynamic enum: the port list changes when a board is
     # unplugged, and a stored enum index would point at another port
@@ -1212,7 +1313,7 @@ def unregister():
     del bpy.types.Scene.bb_sensors
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-    del bpy.types.WindowManager.start_pose_mode
+    del bpy.types.WindowManager.bb_start_delay
     del bpy.types.WindowManager.mpu_com_port
 
 if __name__ == "__main__":
