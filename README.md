@@ -66,12 +66,12 @@ Metal only matters if you change the sketch to `SH2_ROTATION_VECTOR`, which uses
 | Speaker magnet, motor, phone, laptop | 30 cm or more |
 | Steel plate, tool, table frame | 20 cm |
 | Steel screw, zipper, buckle | 3 cm to 5 cm |
-| ESP32-S3 shield can | 7 mm is already enough |
+| ESP32-S3 shield can, steel | 10 mm to 30 mm |
 | Aluminium, brass, copper, titanium, plastic | No limit |
 
 Only ferromagnetic metal matters: iron, steel, nickel, cobalt, and 400-series stainless. Aluminium, copper, brass, titanium, most 300-series stainless, plastic and carbon fibre do not change a steady magnetic field at any distance.
 
-A steel part that never moves relative to the sensor gives a fixed offset, and the BNO085 calibration can remove that offset. A part that moves, such as a buckle or a tool in a pocket, cannot be removed, so keep it away. The worst spot is directly above or below the centre of a shield can, so offset the sensor sideways, not only upward.
+A steel part that never moves relative to the sensor gives a fixed offset, and the BNO085 calibration can remove that offset. A part that moves, such as a buckle or a tool in a pocket, cannot be removed, so keep it away. The 7 mm figure from NXP is for a low-permeability shield, such as nickel-silver or aluminium. A steel can gives a stronger offset, so keep it 10 mm to 30 mm away. The worst spot is directly above or below the centre of a shield can, so offset the sensor sideways, not only upward.
 
 Even with the current sketch, keep magnets and motors 30 cm from a sensor, so the suit also works if you test absolute yaw later. Use brass or nylon standoffs, not steel screws, within 5 cm of a sensor.
 
