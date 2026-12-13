@@ -18,6 +18,8 @@ P1	   3.3V/VIN
   If your board uses different pins, change SDA_PIN and SCL_PIN below.
 
   Output: w,x,y,z (unit quaternion) at 115200 baud, one line per sample.
+  Reports run at 50 Hz to match the 20 ms print loop. Keep the sensor still
+  for the first few seconds after power on, while the gyro calibrates.
 */
 
 #include <Adafruit_BNO08x.h>
@@ -45,7 +47,8 @@ void setup(void) {
   }
   
   Serial.println("BNO085 found over SPI!");
-  bno.enableReport(SH2_GAME_ROTATION_VECTOR);
+  // 20 ms reports match the 20 ms print loop, so samples do not queue up
+  bno.enableReport(SH2_GAME_ROTATION_VECTOR, 20000);
 }
 
 void loop(void) {

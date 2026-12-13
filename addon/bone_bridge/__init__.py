@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BoneBridge",
     "author": "BoneBridge contributors",
-    "version": (1, 8, 4),
+    "version": (1, 9, 2),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge",
     "description": "Drives pose bone rotation from one or more IMU sensors streamed over serial",
@@ -114,6 +114,10 @@ auto_tries = {}
 detected_port = ""
 detected_sensors = 0
 
+# The sensor count last seen on each port, so a port picked by hand
+# gets its rows at once instead of waiting for a read
+port_sensors = {}
+
 # A port picked by hand is read once, so its rows appear before
 # Start Stream without opening the port a second time
 preview_port = ""
@@ -122,14 +126,38 @@ preview_pending = False
 preview_token = 0
 preview_stop = None
 preview_done = None
+# Bumped when a read of the picked port finishes, so the timer puts
+# the row count in step with that port
+preview_result = 0
+preview_applied = 0
 
 # Stream start: every stream captures one orientation per sensor after
-# the capture delay, and every bone moves relative to that orientation
+# the capture delay, and every bone moves from the pose it has at that
+# moment, so a stop and start does not snap the bones back to rest
 sample_count = 0
 reference_data = None
 reference_due = 0.0
 capture_reference = False
-DEFAULT_START_DELAY = 3
+# The pose each bone held when the reference was captured, one
+# quaternion per sensor, so a later start moves from that pose
+base_pose = {}
+DEFAULT_START_DELAY = 0
+# Start from the pose the bones hold now, not from the rest pose
+DEFAULT_KEEP_POSE = True
+
+# Auto re-zero: when every driven sensor holds still this long, the current
+# pose becomes the new zero, so slow yaw drift does not build up
+DEFAULT_AUTO_ZERO = True
+STILL_TIME = 1.5
+STILL_RESET_ANGLE = math.radians(2.0)
+
+# Recording: while a stream runs, every new timeline frame gets a key on
+# every driven bone, paced to the scene frame rate
+recording_active = False
+record_start_time = 0.0
+record_start_frame = 0
+record_last_frame = 0
+record_keys = 0
 
 def parse_line(line):
     """Return the floats on a serial line, or None when it is not a sample.
@@ -166,6 +194,23 @@ def list_serial_ports():
 def list_serial_devices():
     """Every serial port name the system reports right now."""
     return [port.device for port in list_serial_ports()]
+
+def known_sensor_count(device):
+    """The sensor count last seen on one port, or 0 when it is not known."""
+    if not device or device == "NONE":
+        return 0
+    count = port_sensors.get(device, 0)
+    if not count and device == detected_port:
+        count = detected_sensors
+    return max(0, min(MAX_SENSORS, int(count)))
+
+def remember_sensors(device, count):
+    """Keep the sensor count seen on a port for the next port choice."""
+    if not device or device == "NONE":
+        return
+    count = max(0, min(MAX_SENSORS, int(count)))
+    if count:
+        port_sensors[device] = count
 
 def probe_port(device, baud=BAUD_RATE, timeout=AUTO_READ_TIMEOUT, stop=None):
     """Look for samples on one port and report what it sends.
@@ -260,6 +305,8 @@ def probe_devices(devices, timeout=AUTO_READ_TIMEOUT, stop=None):
     best_device, best_count, best_sensors = "", 0, 0
     for device in sorted(found):
         count, sensors = found[device]
+        if count >= AUTO_MIN_LINES:
+            remember_sensors(device, sensors)
         if count > best_count:
             best_device, best_count, best_sensors = device, count, sensors
     if best_count < AUTO_MIN_LINES:
@@ -299,24 +346,40 @@ def preview_port_once(device):
     preview_stop = stop
     preview_done = done
     preview_port = device
-    preview_sensors = 0
+    preview_sensors = known_sensor_count(device)
     preview_pending = True
     # The timer adds the rows on the main thread, so the scene is never
     # touched from this worker
     _ensure_auto_timer()
 
     def worker():
-        global preview_sensors, preview_pending
+        global preview_sensors, preview_pending, preview_result
         try:
-            found, sensors = "", 0
-            for _ in range(AUTO_PORT_TRIES):
-                found, sensors = probe_devices([device], stop=stop)
-                if found or stop.is_set():
+            found, sensors, sent = "", 0, False
+            # A port the watcher is reading refuses the open for a moment,
+            # so wait and try again instead of giving up at once
+            for _ in range(AUTO_PORT_TRIES + 2):
+                good, seen, wrote = probe_port(device, stop=stop)
+                sent = sent or wrote
+                if good >= AUTO_MIN_LINES:
+                    found, sensors = device, seen
+                    break
+                if wrote:
+                    # Bytes but no quaternion line, so it is not a board
+                    break
+                if stop.wait(0.4):
                     break
             if preview_token == token and not stop.is_set():
-                if found == device:
-                    preview_sensors = sensors
+                count = known_sensor_count(device)
+                if found == device and sensors:
+                    count = sensors
+                    remember_sensors(device, sensors)
+                elif sent:
+                    count = 0
+                    port_sensors.pop(device, None)
+                preview_sensors = count
                 preview_pending = False
+                preview_result += 1
         except Exception:
             # Never leave the panel waiting on a read that failed
             if preview_token == token:
@@ -386,6 +449,7 @@ def _auto_detect_worker():
                 port, sensors = probe_devices(fresh)
                 if port:
                     detected_port, detected_sensors = port, sensors
+                    remember_sensors(port, sensors)
                     auto_last_seen = time.monotonic()
                     auto_pending = True
                 else:
@@ -405,7 +469,7 @@ def _auto_apply_timer():
     watcher publishes the port list, so this timer never blocks on the ports.
     """
     global auto_pending, auto_gone, detected_port, detected_sensors, latest_samples
-    global preview_sensors, preview_pending
+    global preview_sensors, preview_pending, preview_result, preview_applied
 
     wm = getattr(bpy.context, "window_manager", None)
     pending = auto_pending
@@ -421,13 +485,18 @@ def _auto_apply_timer():
             current = ""
 
         if scene is not None:
-            # Rows follow the line of the port in the panel, so they are
-            # ready before the stream starts
-            if preview_port and preview_sensors and current == preview_port:
-                ensure_slots(scene, preview_sensors)
+            if preview_result != preview_applied and preview_port == current:
+                # A read of the picked port finished, so the rows now match
+                # the line that port sends
+                preview_applied = preview_result
+                set_slots(scene, preview_sensors)
                 tag_view3d_redraw(bpy.context)
-            if detected_port and detected_sensors and (current in ("", "NONE") or current == detected_port):
-                ensure_slots(scene, detected_sensors)
+            # A port keeps the count it last sent, so its rows are back
+            # as soon as it is picked, before the stream starts
+            count = known_sensor_count(current)
+            if count and len(scene.bb_sensors) < count:
+                ensure_slots(scene, count)
+                tag_view3d_redraw(bpy.context)
 
         if pending and detected_port and (current in ("", "NONE") or current not in auto_ports):
             # Take over an empty choice or a port that is no longer there, so
@@ -437,17 +506,16 @@ def _auto_apply_timer():
             except Exception:
                 pass
             if scene is not None and detected_sensors:
-                ensure_slots(scene, detected_sensors)
+                set_slots(scene, detected_sensors)
         elif current not in ("", "NONE") and current in gone:
-            # The board was unplugged: drop its port and the rows it left
+            # The board was unplugged: clear its port but keep its rows,
+            # so the bone picks and axis choices are ready next time
             try:
                 wm.mpu_com_port = ""
             except Exception:
                 pass
             detected_port, detected_sensors = "", 0
             latest_samples = []
-            if scene is not None:
-                clear_slots(scene)
 
     if auto_watch_active or preview_pending:
         return AUTO_UI_INTERVAL
@@ -503,10 +571,13 @@ def ensure_slots(scene, count):
     while len(scene.bb_sensors) < count:
         scene.bb_sensors.add()
 
-def clear_slots(scene):
-    """Delete every sensor row, for example when the board is unplugged."""
-    while len(scene.bb_sensors):
+def set_slots(scene, count):
+    """Make the sensor rows match one port's sensor count exactly."""
+    count = max(0, min(MAX_SENSORS, count))
+    while len(scene.bb_sensors) > count:
         scene.bb_sensors.remove(len(scene.bb_sensors) - 1)
+    while len(scene.bb_sensors) < count:
+        scene.bb_sensors.add()
 
 def find_armature(context):
     """The armature the bone pickers list bones from."""
@@ -650,11 +721,13 @@ def axis_remap(q, slot):
         return None
     return quat_normalize(quat_multiply(quat_multiply(axis, q), quat_conjugate(axis)))
 
-def bone_quaternion(sample, slot, reference=None):
+def bone_quaternion(sample, slot, reference=None, base=None):
     """The quaternion one bone takes from one sensor reading.
 
     With a reference, the sample is turned into the movement since that
-    reference in the sensor's own frame, so the pose at start becomes zero.
+    reference in the sensor's own frame. A base pose is added on top, so the
+    bone moves from the pose it had at the reference instead of snapping back
+    to rest.
     """
     q = quat_normalize(sample)
     if q is None:
@@ -663,7 +736,13 @@ def bone_quaternion(sample, slot, reference=None):
         ref = quat_normalize(reference)
         if ref is not None:
             q = quat_multiply(quat_conjugate(ref), q)
-    return quat_normalize(axis_remap(q, slot))
+    q = quat_normalize(axis_remap(q, slot))
+    if q is None or base is None:
+        return q
+    pose = quat_normalize(base)
+    if pose is None:
+        return q
+    return quat_normalize(quat_multiply(pose, q))
 
 def resolve_targets(context, slots):
     """Pair every assigned slot with its bone.
@@ -679,6 +758,65 @@ def resolve_targets(context, slots):
             if name and name in armature.pose.bones:
                 targets.append((index, armature.pose.bones[name]))
     return targets
+
+def record_frame(start_frame, elapsed, fps, fps_base):
+    """The timeline frame for a moment in a recording.
+
+    Keys are paced to the scene frame rate, so a take of N seconds gets N
+    seconds of keys no matter how often the timer ticks.
+    """
+    rate = fps / fps_base if fps_base else fps
+    if rate <= 0:
+        return start_frame
+    return start_frame + int(round(elapsed * rate))
+
+def record_bone(bone, frame, quaternion=None, restore=None):
+    """Key one bone's rotation at one frame.
+
+    A quaternion keys that value and restore puts the displayed pose back
+    after the key. Recording passes the raw sensor pose, so Smooth stays a
+    viewport effect and its lag never lands in the take.
+    """
+    if quaternion is not None:
+        bone.rotation_mode = 'QUATERNION'
+        bone.rotation_quaternion = quaternion
+    try:
+        bone.keyframe_insert(
+            data_path="rotation_quaternion",
+            frame=frame,
+            group=bone.name,
+        )
+    finally:
+        if quaternion is not None and restore is not None:
+            bone.rotation_quaternion = restore
+    return True
+
+def still_angle(before, after):
+    """Largest change between two sets of pose quaternions, in radians."""
+    moved = 0.0
+    for index, quaternion in after.items():
+        start = before.get(index)
+        if start is None:
+            return math.pi
+        delta = quat_normalize(quat_multiply(quat_conjugate(start), quaternion))
+        if delta is None:
+            return math.pi
+        angle = 2.0 * math.acos(min(1.0, abs(delta[0])))
+        if angle > moved:
+            moved = angle
+    return moved
+
+def rezero_pose(samples, pose_updates):
+    """Make the current pose the new zero without moving the bones."""
+    global reference_data, base_pose
+    reference_data = [tuple(s) for s in samples]
+    for index, bone, _, _ in pose_updates:
+        base_pose[index] = tuple(bone.matrix_basis.to_quaternion())
+
+def stop_recording():
+    """End a recording without touching the keys already added."""
+    global recording_active
+    recording_active = False
 
 def serial_worker(port, baud):
     global ser_connection, latest_samples, streaming_active, sample_count, stream_lost
@@ -900,8 +1038,15 @@ class MPU_OT_SetPort(bpy.types.Operator):
 
     def execute(self, context):
         context.window_manager.mpu_com_port = self.port
+        scene = getattr(context, "scene", None)
+        if scene is not None:
+            # The rows always show the list of the selected port
+            set_slots(scene, known_sensor_count(self.port))
         if self.port:
             preview_port_once(self.port)
+        else:
+            cancel_port_preview()
+        tag_view3d_redraw(context)
         return {'FINISHED'}
 
 class MPU_OT_StartStream(bpy.types.Operator):
@@ -915,10 +1060,16 @@ class MPU_OT_StartStream(bpy.types.Operator):
     _next_port_check = 0.0
     _seen_samples = 0
     _start_delay = 0
+    _keep_pose = DEFAULT_KEEP_POSE
+    _auto_zero = DEFAULT_AUTO_ZERO
+    _still_ref = None
+    _still_since = 0.0
+    _still_done = False
 
     def _open_port(self, context, port):
         global streaming_active, stream_lost, ser_connection, latest_samples
         global smoothed_data, reference_data, capture_reference, reference_due
+        global base_pose
 
         try:
             if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
@@ -935,11 +1086,16 @@ class MPU_OT_StartStream(bpy.types.Operator):
         self._seen_samples = sample_count
         threading.Thread(target=serial_worker, args=(port, BAUD_RATE), daemon=True).start()
 
+        stop_recording()
         smoothed_data = []
         reference_data = None
+        base_pose = {}
         reference_due = time.monotonic() + self._start_delay
         capture_reference = True
-        self.report({'INFO'}, f"BoneBridge stream started on {port}, capture pose in {self._start_delay} s.")
+        if self._start_delay:
+            self.report({'INFO'}, f"BoneBridge stream started on {port}, capture pose in {self._start_delay} s.")
+        else:
+            self.report({'INFO'}, f"BoneBridge stream started on {port}.")
 
     def _remove_timer(self, context):
         if self._timer is not None:
@@ -961,21 +1117,18 @@ class MPU_OT_StartStream(bpy.types.Operator):
             pass
 
     def _clear_lost_sensors(self, context):
-        """Remove the rows of a board that dropped, so they do not linger."""
+        """End a stream whose board dropped, and keep its rows for next time."""
         global stream_lost, detected_port, detected_sensors, latest_samples
         if not stream_lost:
             return
         stream_lost = False
         detected_port, detected_sensors = "", 0
         latest_samples = []
-        scene = context.scene
-        if scene is not None:
-            clear_slots(scene)
         try:
             context.window_manager.mpu_com_port = ""
         except Exception:
             pass
-        self.report({'WARNING'}, "Board disconnected: sensor rows cleared.")
+        self.report({'WARNING'}, "Board disconnected: stream stopped.")
 
     def execute(self, context):
         if serial is None:
@@ -987,6 +1140,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
 
         wm = context.window_manager
         self._start_delay = max(0, int(wm.bb_start_delay))
+        self._keep_pose = bool(wm.bb_keep_pose)
+        self._auto_zero = bool(wm.bb_auto_zero)
+        self._still_ref = None
+        self._still_since = 0.0
+        self._still_done = False
         devices = list_serial_devices()
         port = wm.mpu_com_port if wm.mpu_com_port in devices else ""
         if port:
@@ -1012,6 +1170,9 @@ class MPU_OT_StartStream(bpy.types.Operator):
 
     def modal(self, context, event):
         global streaming_active, smoothed_data, capture_reference, reference_data
+        global base_pose
+        global recording_active, record_keys, record_last_frame
+        global record_start_time, record_start_frame
 
         if event.type != 'TIMER':
             return {'PASS_THROUGH'}
@@ -1036,6 +1197,7 @@ class MPU_OT_StartStream(bpy.types.Operator):
             return {'PASS_THROUGH'}
 
         if not streaming_active:
+            stop_recording()
             self._remove_timer(context)
             self._clear_lost_sensors(context)
             return {'FINISHED'}
@@ -1062,6 +1224,7 @@ class MPU_OT_StartStream(bpy.types.Operator):
             return {'PASS_THROUGH'}
 
         # A sensor appeared on the line, so give it a row to be assigned
+        remember_sensors(self._port, len(samples))
         if len(samples) > len(scene.bb_sensors):
             ensure_slots(scene, len(samples))
 
@@ -1073,14 +1236,30 @@ class MPU_OT_StartStream(bpy.types.Operator):
         if capture_reference:
             if now >= reference_due:
                 reference_data = [tuple(s) for s in samples]
+                # With Keep Final Pose on, the pose the bones have now is the base
+                # for the new reference, so they hold it instead of snapping
+                # to rest. With it off the base stays empty, so the new
+                # reference is the rest pose.
+                base_pose.clear()
+                if self._keep_pose:
+                    for index, bone in targets:
+                        if index < len(samples):
+                            base_pose[index] = tuple(bone.matrix_basis.to_quaternion())
                 capture_reference = False
+                # A recording pressed during the capture delay starts with
+                # the first frame of movement, not with the countdown
+                if recording_active and record_keys == 0:
+                    record_start_frame = scene.frame_current
+                    record_start_time = now
             else:
-                # Hold the rest pose until the capture delay ends
+                # Hold the current pose until the capture delay ends
                 tag_view3d_redraw(context)
                 return {'PASS_THROUGH'}
 
         while len(smoothed_data) < len(samples):
             smoothed_data.append(None)
+
+        pose_updates = []
 
         for index, bone in targets:
             if index >= len(samples):
@@ -1091,7 +1270,8 @@ class MPU_OT_StartStream(bpy.types.Operator):
             if reference_data is not None and index < len(reference_data):
                 reference = reference_data[index]
 
-            target = bone_quaternion(samples[index], slot, reference)
+            base = base_pose.get(index)
+            target = bone_quaternion(samples[index], slot, reference, base)
             if target is None:
                 continue
 
@@ -1108,11 +1288,53 @@ class MPU_OT_StartStream(bpy.types.Operator):
             bone.rotation_mode = 'QUATERNION'
             bone.rotation_quaternion = state
 
+            # A take keeps the raw sensor pose. Smoothing stays a viewport
+            # effect, so its lag never lands in the keys.
+            pose_updates.append((index, bone, target, state))
+
+        if recording_active:
+            fps = getattr(scene.render, "fps", 24)
+            fps_base = getattr(scene.render, "fps_base", 1.0)
+            frame = record_frame(
+                record_start_frame,
+                now - record_start_time,
+                fps,
+                fps_base,
+            )
+            if frame > record_last_frame:
+                keys = 0
+                for index, bone, target, state in pose_updates:
+                    record_bone(bone, frame, target, state)
+                    keys += 1
+                if keys:
+                    record_last_frame = frame
+                    record_keys += keys
+
+        # When every driven sensor holds still, rebase the mapping on the
+        # current pose. The bones stay where they are, and the yaw error
+        # that built up during the last move is gone.
+        if self._auto_zero and pose_updates:
+            raw = {index: target for index, _, target, _ in pose_updates}
+            if self._still_ref is None:
+                self._still_ref = raw
+                self._still_since = now
+                self._still_done = False
+            else:
+                moved = still_angle(self._still_ref, raw)
+                if moved > STILL_RESET_ANGLE:
+                    self._still_ref = raw
+                    self._still_since = now
+                    self._still_done = False
+                elif not self._still_done and now - self._still_since >= STILL_TIME:
+                    rezero_pose(samples, pose_updates)
+                    self._still_done = True
+
         tag_view3d_redraw(context)
         return {'PASS_THROUGH'}
 
     def cancel(self, context):
         global streaming_active
+        stop_recording()
         streaming_active = False
         self._remove_timer(context)
 
@@ -1123,6 +1345,7 @@ class MPU_OT_StopStream(bpy.types.Operator):
 
     def execute(self, context):
         global streaming_active, ser_connection
+        stop_recording()
         streaming_active = False
         try:
             if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
@@ -1130,6 +1353,39 @@ class MPU_OT_StopStream(bpy.types.Operator):
         except Exception:
             pass
         self.report({'INFO'}, "BoneBridge stream stopped.")
+        return {'FINISHED'}
+
+class MPU_OT_RecordStream(bpy.types.Operator):
+    bl_idname = "object.mpu_record_stream"
+    bl_label = "Record BoneBridge Stream"
+    bl_description = (
+        "Key every driven bone on each new frame until recording is stopped; "
+        "the stream must be running"
+    )
+
+    def execute(self, context):
+        global recording_active, record_start_time, record_start_frame
+        global record_last_frame, record_keys
+
+        if not streaming_active:
+            self.report({'ERROR'}, "Start the stream before recording.")
+            return {'CANCELLED'}
+
+        if recording_active:
+            stop_recording()
+            self.report({'INFO'}, f"Recording stopped, {record_keys} keys added.")
+            return {'FINISHED'}
+
+        scene = context.scene
+        if scene is None:
+            return {'CANCELLED'}
+
+        recording_active = True
+        record_start_frame = scene.frame_current
+        record_start_time = time.monotonic()
+        record_last_frame = record_start_frame - 1
+        record_keys = 0
+        self.report({'INFO'}, f"Recording from frame {record_start_frame}.")
         return {'FINISHED'}
 
 class MPU_OT_CycleAxes(bpy.types.Operator):
@@ -1168,6 +1424,12 @@ class MPU_PT_Panel(bpy.types.Panel):
 
         if streaming_active:
             layout.operator("object.mpu_stop_stream", icon='PAUSE', text="Stop Stream")
+            row = layout.row(align=True)
+            if recording_active:
+                row.operator("object.mpu_record_stream", icon='PAUSE', text="Stop Recording")
+                row.label(text=f"{record_keys} keys", icon='KEYFRAME')
+            else:
+                row.operator("object.mpu_record_stream", icon='REC', text="Record")
             if capture_reference:
                 remaining = max(0, int(math.ceil(reference_due - time.monotonic())))
                 layout.label(text=f"Hold the pose, capture in {remaining} s", icon='SORTTIME')
@@ -1195,6 +1457,12 @@ class MPU_PT_Panel(bpy.types.Panel):
             row = layout.row(align=True)
             row.prop(wm, "bb_start_delay", text="Capture Delay (s)")
 
+            row = layout.row(align=True)
+            row.prop(wm, "bb_keep_pose", text="Keep Final Pose")
+
+            row = layout.row(align=True)
+            row.prop(wm, "bb_auto_zero", text="Auto Re-Zero When Still")
+
             if wm.mpu_com_port and wm.mpu_com_port != "NONE":
                 layout.operator("object.mpu_start_stream", icon='PLAY', text="Start Stream")
             else:
@@ -1204,8 +1472,11 @@ class MPU_PT_Panel(bpy.types.Panel):
         box = layout.box()
         box.label(text="Sensor Bones", icon='BONE_DATA')
         armature = find_armature(context)
-        if detected_sensors and not streaming_active:
-            box.label(text=f"Detected: {detected_sensors} sensor(s)", icon='VIEWZOOM')
+        count = known_sensor_count(wm.mpu_com_port)
+        if not count and not wm.mpu_com_port:
+            count = detected_sensors
+        if count and not streaming_active:
+            box.label(text=f"Detected: {count} sensor(s)", icon='VIEWZOOM')
         if not slots:
             box.label(text="No sensors yet, waiting for the board", icon='INFO')
         for index, slot in enumerate(slots):
@@ -1236,6 +1507,7 @@ classes = [
     MPU_OT_SetPort,
     MPU_OT_StartStream,
     MPU_OT_StopStream,
+    MPU_OT_RecordStream,
     MPU_OT_CycleAxes,
     MPU_PT_Panel,
 ]
@@ -1275,6 +1547,16 @@ def register():
         min=0,
         max=60,
     )
+    bpy.types.WindowManager.bb_keep_pose = bpy.props.BoolProperty(
+        name="Keep Final Pose",
+        description="Start from the final pose the bones hold instead of snapping them back to rest",
+        default=DEFAULT_KEEP_POSE,
+    )
+    bpy.types.WindowManager.bb_auto_zero = bpy.props.BoolProperty(
+        name="Auto Re-Zero When Still",
+        description="After the sensors hold still, make the current pose the new zero so yaw drift does not build up",
+        default=DEFAULT_AUTO_ZERO,
+    )
     # A string, not a dynamic enum: the port list changes when a board is
     # unplugged, and a stored enum index would point at another port
     bpy.types.WindowManager.mpu_com_port = bpy.props.StringProperty(
@@ -1304,6 +1586,7 @@ def unregister():
     if bpy.app.timers.is_registered(_repair_axes_timer):
         bpy.app.timers.unregister(_repair_axes_timer)
     stop_auto_detect()
+    stop_recording()
     streaming_active = False
     try:
         if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
@@ -1314,6 +1597,8 @@ def unregister():
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     del bpy.types.WindowManager.bb_start_delay
+    del bpy.types.WindowManager.bb_keep_pose
+    del bpy.types.WindowManager.bb_auto_zero
     del bpy.types.WindowManager.mpu_com_port
 
 if __name__ == "__main__":

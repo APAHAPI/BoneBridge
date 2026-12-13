@@ -105,6 +105,16 @@ class FakeSerialModule:
         return FakeSerial(self)
 
 
+class FakeRows(list):
+    """Stand-in for the scene sensor collection."""
+
+    def add(self):
+        self.append(object())
+
+    def remove(self, index):
+        del self[index]
+
+
 class DetectionTest(unittest.TestCase):
     def setUp(self):
         self.addon = _load_addon()
@@ -122,6 +132,9 @@ class DetectionTest(unittest.TestCase):
         self.addon.preview_token = 0
         self.addon.preview_stop = None
         self.addon.preview_done = None
+        self.addon.port_sensors.clear()
+        self.addon.preview_result = 0
+        self.addon.preview_applied = 0
 
     def test_matching_port_ends_the_probe_at_once(self):
         self.addon.serial = FakeSerialModule({"COM3": False, "COM17": True})
@@ -130,6 +143,7 @@ class DetectionTest(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertEqual(port, "COM17")
         self.assertEqual(sensors, 1)
+        self.assertEqual(self.addon.known_sensor_count("COM17"), 1)
         self.assertLess(elapsed, 1.5, "a silent port held the probe")
 
     def test_silent_port_gives_up(self):
@@ -171,6 +185,37 @@ class DetectionTest(unittest.TestCase):
         self.assertFalse(self.addon.preview_pending)
         self.assertEqual(self.addon.preview_port, "COM17")
         self.assertEqual(self.addon.preview_sensors, 3)
+        self.assertEqual(self.addon.known_sensor_count("COM17"), 3)
+
+    def test_known_count_follows_the_port(self):
+        self.addon.remember_sensors("COM17", 2)
+        self.assertEqual(self.addon.known_sensor_count("COM17"), 2)
+        self.assertEqual(self.addon.known_sensor_count("COM3"), 0)
+        self.assertEqual(self.addon.known_sensor_count(""), 0)
+        self.addon.detected_port = "COM9"
+        self.addon.detected_sensors = 4
+        self.assertEqual(self.addon.known_sensor_count("COM9"), 4)
+
+    def test_rows_follow_the_selected_port(self):
+        scene = types.SimpleNamespace(bb_sensors=FakeRows())
+        self.addon.set_slots(scene, 3)
+        self.assertEqual(len(scene.bb_sensors), 3)
+        self.addon.set_slots(scene, 1)
+        self.assertEqual(len(scene.bb_sensors), 1)
+        self.addon.set_slots(scene, 0)
+        self.assertEqual(len(scene.bb_sensors), 0)
+
+    def test_preview_drops_a_port_with_no_sample_line(self):
+        self.addon.serial = FakeSerialModule({"COM3": True}, line=b"booting...\n")
+        self.addon.remember_sensors("COM3", 2)
+        self.addon.preview_port_once("COM3")
+        deadline = time.monotonic() + 4.0
+        while self.addon.preview_pending and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.addon.preview_pending)
+        self.assertEqual(self.addon.preview_sensors, 0)
+        self.assertEqual(self.addon.known_sensor_count("COM3"), 0)
+        self.assertEqual(self.addon.preview_result, 1)
 
     def test_new_port_is_found_after_a_silent_port(self):
         self.addon.serial = FakeSerialModule({"COM3": False, "COM17": True})
