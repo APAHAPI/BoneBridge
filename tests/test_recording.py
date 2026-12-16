@@ -22,7 +22,7 @@ class _Props:
         return make
 
 
-def _load_addon():
+def _load_addon(package="bone_bridge_free"):
     bpy = types.ModuleType("bpy")
     bpy.props = _Props()
     bpy.types = types.SimpleNamespace(
@@ -50,7 +50,7 @@ def _load_addon():
     sys.modules["bpy"] = bpy
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "addon", "bone_bridge", "__init__.py")
+    path = os.path.join(root, "addon", package, "__init__.py")
     spec = importlib.util.spec_from_file_location("bone_bridge_addon", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -14,7 +14,7 @@ import types
 import unittest
 
 SAMPLE = b"1.00000,0.00000,0.00000,0.00000\r\n"
-THREE = b"1,0,0,0,1,0,0,0,1,0,0,0\r\n"
+TWO = b"1,0,0,0,1,0,0,0\r\n"
 
 
 class _Props:
@@ -55,7 +55,7 @@ def _load_addon():
     sys.modules["bpy"] = bpy
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "addon", "bone_bridge", "__init__.py")
+    path = os.path.join(root, "addon", "bone_bridge_free", "__init__.py")
     spec = importlib.util.spec_from_file_location("bone_bridge_addon", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -177,15 +177,15 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(calls.count("COM3"), self.addon.AUTO_PORT_TRIES)
 
     def test_preview_publishes_the_sensor_count(self):
-        self.addon.serial = FakeSerialModule({"COM17": True}, line=THREE)
+        self.addon.serial = FakeSerialModule({"COM17": True}, line=TWO)
         self.addon.preview_port_once("COM17")
         deadline = time.monotonic() + 3.0
         while self.addon.preview_pending and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertFalse(self.addon.preview_pending)
         self.assertEqual(self.addon.preview_port, "COM17")
-        self.assertEqual(self.addon.preview_sensors, 3)
-        self.assertEqual(self.addon.known_sensor_count("COM17"), 3)
+        self.assertEqual(self.addon.preview_sensors, 2)
+        self.assertEqual(self.addon.known_sensor_count("COM17"), 2)
 
     def test_known_count_follows_the_port(self):
         self.addon.remember_sensors("COM17", 2)
@@ -193,13 +193,13 @@ class DetectionTest(unittest.TestCase):
         self.assertEqual(self.addon.known_sensor_count("COM3"), 0)
         self.assertEqual(self.addon.known_sensor_count(""), 0)
         self.addon.detected_port = "COM9"
-        self.addon.detected_sensors = 4
-        self.assertEqual(self.addon.known_sensor_count("COM9"), 4)
+        self.addon.detected_sensors = 2
+        self.assertEqual(self.addon.known_sensor_count("COM9"), 2)
 
     def test_rows_follow_the_selected_port(self):
         scene = types.SimpleNamespace(bb_sensors=FakeRows())
         self.addon.set_slots(scene, 3)
-        self.assertEqual(len(scene.bb_sensors), 3)
+        self.assertEqual(len(scene.bb_sensors), 2)
         self.addon.set_slots(scene, 1)
         self.assertEqual(len(scene.bb_sensors), 1)
         self.addon.set_slots(scene, 0)

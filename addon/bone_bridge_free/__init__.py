@@ -1,10 +1,10 @@
 bl_info = {
-    "name": "BoneBridge",
+    "name": "BoneBridge Free",
     "author": "BoneBridge contributors",
-    "version": (1, 10, 2),
+    "version": (1, 11, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge",
-    "description": "Drives pose bone rotation from one or more IMU sensors streamed over serial",
+    "description": "Drives pose bone rotation from up to 2 IMU sensors streamed over serial",
     "category": "Animation",
 }
 
@@ -57,7 +57,7 @@ serial = _load_serial()
 
 MISSING_SERIAL = (
     "pyserial could not be loaded from the bundled wheel. Reinstall the full "
-    "bone_bridge.zip, or run pip install pyserial in Blender's Python."
+    "bone_bridge_free.zip, or run pip install pyserial in Blender's Python."
 )
 
 ser_connection = None
@@ -107,8 +107,8 @@ AUTO_IDLE_TIMEOUT = 20 * 60.0
 # A quaternion component stays at or below this after normalization
 MAX_QUAT = 1.05
 
-# A line carries four floats per sensor
-MAX_SENSORS = 16
+# A line carries four floats per sensor. The Free edition stops at two.
+MAX_SENSORS = 2
 
 # A stream that goes silent this long is checked for a port that has gone
 DISCONNECT_GRACE = 2.0
@@ -142,8 +142,7 @@ preview_result = 0
 preview_applied = 0
 
 # Stream start: every stream captures one orientation per sensor after
-# the capture delay, and every bone moves from the pose it has at that
-# moment, so a stop and start does not snap the bones back to rest
+# the capture delay. The Free edition starts each stream from the rest pose.
 sample_count = 0
 # Stream health, shown in the panel while a stream runs
 last_sample_time = 0.0
@@ -156,18 +155,10 @@ zero_pending = False
 reference_data = None
 reference_due = 0.0
 capture_reference = False
-# The pose each bone held when the reference was captured, one
-# quaternion per sensor, so a later start moves from that pose
+# The pose each bone held when Zero Now took a new reference, one
+# quaternion per sensor, so the bone stays where it is
 base_pose = {}
 DEFAULT_START_DELAY = 0
-# Start from the pose the bones hold now, not from the rest pose
-DEFAULT_KEEP_POSE = True
-
-# Auto re-zero: when every driven sensor holds still this long, the current
-# pose becomes the new zero, so slow yaw drift does not build up
-DEFAULT_AUTO_ZERO = True
-STILL_TIME = 1.5
-STILL_RESET_ANGLE = math.radians(2.0)
 
 # Recording: while a stream runs, every new timeline frame gets a key on
 # every driven bone, paced to the scene frame rate. The take is held in
@@ -953,21 +944,6 @@ def record_bone(bone, frame, quaternion=None, restore=None):
         pass
     return True
 
-def still_angle(before, after):
-    """Largest change between two sets of pose quaternions, in radians."""
-    moved = 0.0
-    for index, quaternion in after.items():
-        start = before.get(index)
-        if start is None:
-            return math.pi
-        delta = quat_normalize(quat_multiply(quat_conjugate(start), quaternion))
-        if delta is None:
-            return math.pi
-        angle = 2.0 * math.acos(min(1.0, abs(delta[0])))
-        if angle > moved:
-            moved = angle
-    return moved
-
 def rezero_pose(samples, pose_updates):
     """Make the current pose the new zero without moving the bones."""
     global reference_data, base_pose
@@ -1259,11 +1235,6 @@ class MPU_OT_StartStream(bpy.types.Operator):
     _next_port_check = 0.0
     _seen_samples = 0
     _start_delay = 0
-    _keep_pose = DEFAULT_KEEP_POSE
-    _auto_zero = DEFAULT_AUTO_ZERO
-    _still_ref = None
-    _still_since = 0.0
-    _still_done = False
     _health_time = 0.0
     _health_samples = 0
     _pose_paused = False
@@ -1351,11 +1322,6 @@ class MPU_OT_StartStream(bpy.types.Operator):
         if scene is None:
             return {'CANCELLED'}
         self._start_delay = max(0, int(scene.bb_start_delay))
-        self._keep_pose = bool(scene.bb_keep_pose)
-        self._auto_zero = bool(scene.bb_auto_zero)
-        self._still_ref = None
-        self._still_since = 0.0
-        self._still_done = False
         devices = list_serial_devices()
         port = scene.mpu_com_port if scene.mpu_com_port in devices else ""
         if port:
@@ -1436,12 +1402,6 @@ class MPU_OT_StartStream(bpy.types.Operator):
             tag_view3d_redraw(context)
             return {'PASS_THROUGH'}
 
-        # The checkbox stays live, so Auto Re-Zero can be turned off in the
-        # middle of a take without stopping the stream
-        auto_zero = bool(scene.bb_auto_zero)
-        if auto_zero and not self._auto_zero:
-            self._still_ref = None
-        self._auto_zero = auto_zero
         if now - self._health_time >= 1.0:
             stream_rate = (sample_count - self._health_samples) / (now - self._health_time)
             self._health_samples = sample_count
@@ -1485,15 +1445,8 @@ class MPU_OT_StartStream(bpy.types.Operator):
         if capture_reference:
             if now >= reference_due:
                 reference_data = [tuple(s) for s in samples]
-                # With Keep Final Pose on, the pose the bones have now is the base
-                # for the new reference, so they hold it instead of snapping
-                # to rest. With it off the base stays empty, so the new
-                # reference is the rest pose.
+                # The Free edition starts each stream from the rest pose
                 base_pose.clear()
-                if self._keep_pose:
-                    for index, bone in targets:
-                        if index < len(samples):
-                            base_pose[index] = tuple(bone.matrix_basis.to_quaternion())
                 capture_reference = False
                 # A recording pressed during the capture delay starts with
                 # the first frame of movement, not with the countdown
@@ -1546,9 +1499,6 @@ class MPU_OT_StartStream(bpy.types.Operator):
         if zero_pending:
             zero_pending = False
             rezero_pose(samples, pose_updates)
-            self._still_ref = None
-            self._still_since = now
-            self._still_done = False
 
         if recording_active:
             fps = getattr(scene.render, "fps", 24)
@@ -1570,25 +1520,6 @@ class MPU_OT_StartStream(bpy.types.Operator):
                     record_take.append((frame, values))
                     record_last_frame = frame
                     record_keys += len(values)
-
-        # When every driven sensor holds still, rebase the mapping on the
-        # current pose. The bones stay where they are, and the yaw error
-        # that built up during the last move is gone.
-        if self._auto_zero and pose_updates:
-            raw = {index: target for index, _, target, _ in pose_updates}
-            if self._still_ref is None:
-                self._still_ref = raw
-                self._still_since = now
-                self._still_done = False
-            else:
-                moved = still_angle(self._still_ref, raw)
-                if moved > STILL_RESET_ANGLE:
-                    self._still_ref = raw
-                    self._still_since = now
-                    self._still_done = False
-                elif not self._still_done and now - self._still_since >= STILL_TIME:
-                    rezero_pose(samples, pose_updates)
-                    self._still_done = True
 
         tag_view3d_redraw(context)
         return {'PASS_THROUGH'}
@@ -1722,7 +1653,7 @@ class MPU_OT_CopyDiagnostics(bpy.types.Operator):
         version = ".".join(str(part) for part in bl_info["version"])
         armature = find_armature(context)
         lines = [
-            f"BoneBridge {version}",
+            f"BoneBridge Free {version}",
             f"Blender {bpy.app.version_string}",
             f"Python {sys.version.split()[0]}",
             f"Platform {sys.platform}",
@@ -1750,7 +1681,7 @@ class MPU_OT_CopyDiagnostics(bpy.types.Operator):
 
 
 class MPU_PT_Panel(bpy.types.Panel):
-    bl_label = "BoneBridge"
+    bl_label = "BoneBridge Free"
     bl_idname = "VIEW3D_PT_mpu_linker"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
@@ -1796,9 +1727,7 @@ class MPU_PT_Panel(bpy.types.Panel):
             if stream_bad_lines:
                 layout.label(text=f"Skipped lines: {stream_bad_lines}", icon='INFO')
 
-            row = layout.row(align=True)
-            row.prop(scene, "bb_auto_zero", text="Auto Re-Zero")
-            row.operator("object.mpu_zero_now", text="Zero Now", icon='ORIENTATION_GLOBAL')
+            layout.operator("object.mpu_zero_now", text="Zero Now", icon='ORIENTATION_GLOBAL')
         else:
             row = layout.row(align=True)
             row.label(text="Port")
@@ -1818,12 +1747,6 @@ class MPU_PT_Panel(bpy.types.Panel):
             row = layout.row(align=True)
             row.prop(scene, "bb_start_delay", text="Capture Delay (s)")
 
-            row = layout.row(align=True)
-            row.prop(scene, "bb_keep_pose", text="Keep Final Pose")
-
-            row = layout.row(align=True)
-            row.prop(scene, "bb_auto_zero", text="Auto Re-Zero When Still")
-
             if port and port != "NONE":
                 layout.operator("object.mpu_start_stream", icon='PLAY', text="Start Stream")
             else:
@@ -1838,6 +1761,7 @@ class MPU_PT_Panel(bpy.types.Panel):
 
         box = layout.box()
         box.label(text="Sensor Bones", icon='BONE_DATA')
+        box.label(text="Free edition: up to 2 sensors", icon='INFO')
         armature = find_armature(context)
         count = known_sensor_count(port)
         if not count and not port:
@@ -1922,16 +1846,6 @@ def register():
         min=0,
         max=60,
     )
-    bpy.types.Scene.bb_keep_pose = bpy.props.BoolProperty(
-        name="Keep Final Pose",
-        description="Start from the final pose the bones hold instead of snapping them back to rest",
-        default=DEFAULT_KEEP_POSE,
-    )
-    bpy.types.Scene.bb_auto_zero = bpy.props.BoolProperty(
-        name="Auto Re-Zero When Still",
-        description="After the sensors hold still, make the current pose the new zero so yaw drift does not build up",
-        default=DEFAULT_AUTO_ZERO,
-    )
     # A string, not a dynamic enum: the port list changes when a board is
     # unplugged, and a stored enum index would point at another port
     bpy.types.Scene.mpu_com_port = bpy.props.StringProperty(
@@ -1972,8 +1886,6 @@ def unregister():
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
     del bpy.types.Scene.bb_start_delay
-    del bpy.types.Scene.bb_keep_pose
-    del bpy.types.Scene.bb_auto_zero
     del bpy.types.Scene.mpu_com_port
 
 if __name__ == "__main__":
