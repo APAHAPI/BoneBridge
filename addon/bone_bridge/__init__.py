@@ -1692,10 +1692,14 @@ class MPU_PT_Panel(bpy.types.Panel):
         if armature is None:
             box.label(text="Select an armature to pick bones", icon='INFO')
 
-        col = layout.column(align=True)
-        col.scale_y = 3.0
-        col.operator("wm.url_open", text="DONATE", icon='HEART').url = DONATE_URL
-        col.operator("wm.url_open", text="BUY FULL VERSION", icon='URL').url = BUY_URL
+        layout.separator()
+        col = layout.column()
+        col.scale_y = 1.5
+        col.operator("wm.url_open", text="DONATE").url = DONATE_URL
+        layout.separator()
+        col = layout.column()
+        col.scale_y = 1.5
+        col.operator("wm.url_open", text="BUY FULL VERSION").url = BUY_URL
 
 classes = [
     BB_SensorSlot,
