@@ -1,10 +1,10 @@
-# BoneBridge Free
+# BoneBridge
 
 **Drive Blender bones with BNO085 sensors over serial.**
 
-BoneBridge Free is a Blender 4.x add-on that reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. This repo maintains one setup: a BNO085 on an ESP32-S3, over I2C or SPI. The add-on only understands the serial line, so a different board can be made to work by adapting the sketch.
+BoneBridge is a Blender 4.x add-on that reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. This repo maintains one setup: a BNO085 on an ESP32-S3, over I2C or SPI. The add-on only understands the serial line, so a different board can be made to work by adapting the sketch.
 
-The install file is `addon/bone_bridge.zip`, built from the source in `addon/bone_bridge/`. The add-on supports up to 2 sensors. Each stream starts from the rest pose, and **Zero Now** sets a new zero at any time.
+The install file is `addon/bone_bridge.zip`, built from the source in `addon/bone_bridge/`. The add-on supports up to 2 sensors. Each stream starts from the rest pose.
 
 ## Scope
 
@@ -32,12 +32,10 @@ The serial line is the contract: four floats per sensor, one unit quaternion, at
 - Automatic port detection in the background, a manual port menu, and a saved port that clears itself when the board is gone.
 - One panel row per sensor, sized from the line. Each row has its own bone, **Smooth** value, **Roll**, **Pitch** and **Yaw** pickers, signs, and **Axes** cycle.
 - Quaternion rotation all the way to the bone, so pitch near 90 degrees has no gimbal lock.
-- **Capture Delay** and **Zero Now**.
-- A stream health line with lines per second, the age of the last sample, and the count of skipped lines.
-- Recording writes one key on each new timeline frame for every driven bone, uses the raw sensor pose, and sets linear interpolation. Old keys between the take's start and stop frames are replaced when it ends, and keys outside that range stay. If a driven bone already has keys, a warning asks first and offers **I know** and **Cancel**.
+- **Capture Delay** before the stream start pose.
+- Recording writes one key on each new timeline frame for every driven bone, uses the raw sensor pose, and sets linear interpolation. Old keys between the take's start and stop frames are replaced when it ends, and keys outside that range stay. If a driven bone already has keys, a warning asks first and offers **I know** and **Cancel**. A take stops by itself after 30 seconds.
 - Port and options are saved in the .blend.
-- **Copy Diagnostics** copies the version, port, stream state, sample rate, skipped lines, and every sensor row.
-- Serial settings are read-only in the panel: 115200 baud, and an I2C address of 0x4A or 0x4B set by PS0.
+- **DONATE** and **BUY FULL VERSION** buttons at the bottom of the panel open the author's page and the full add-on.
 - No translation and no acceleration. The add-on writes rotation only.
 
 ## Multiple sensors and bones
@@ -107,11 +105,11 @@ For several boards, each sketch needs to read its own sensor and print one quate
 
 ### 1. Install the add-on
 
-Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bone_bridge.zip` → enable **BoneBridge Free**.
+Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bone_bridge.zip` → enable **BoneBridge**.
 
 The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bone_bridge/` if you want to read or change it.
 
-The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge Free**.
+The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge**.
 
 ### 2. Flash the firmware
 
@@ -159,19 +157,14 @@ Both sketches stream at 115200 baud, which is what the add-on expects. That spee
 3. **Sensor Bones** lists one row per sensor, already sized from what the board sends. Give each row a bone.
 4. Set each row's **Smooth** value. It runs from `0.01` to `1.00` and starts at `0.75`; `0.01` follows the sensor at once, and `1.00` is the smoothest. Each sensor is filtered on its own, so a noisy board can be calmed without adding lag to the others.
 5. Leave **Port** on *No port selected* to let the add-on find the board on its own, or open the port menu and pick one if you have several devices attached. Picking a port puts its rows back at once, then reads the port, so there is one row per quaternion on its line before you start. A port that sends no quaternion line has no rows. The line under the menu says whether it is reading the port, watching the ports, or has already found a board.
-The **Serial** box under the button shows the two serial settings. Both are read-only, because the sketch sets them. **Baud** is 115200, which is what both sketches pass to `Serial.begin()`. The add-on opens and probes the port at that speed. The ESP32-S3 native USB port ignores this speed. It matters for a board behind a USB to serial chip, where it must match the sketch. **I2C address** is `0x4A` with PS0 low or `0x4B` with PS0 high. The address never travels on the serial line, so the panel only shows it. Use `0x4B` for a second BNO085 on the same I2C bus. The bundled sketches read one sensor per board, so each board can keep `0x4A`. Row order follows the order of the quaternions on the line, not the I2C address.
 6. Optional: on each sensor row, choose which sensor axis feeds each bone axis and flip any sign with **+/-**. Picking an axis that another channel already uses swaps the two, so the row always keeps a full mapping. The signed swap is applied to the whole quaternion, so rotations that mix axes stay correct. If the bone turns the other way, the axes and signs make a mirror; flip one sign to make a real rotation. If you are not sure which axes match, click the **Axes** refresh button on that row and keep clicking until the bone follows the sensor. Every row keeps its own mapping, so two boards mounted differently can still match.
-7. Set **Capture Delay (s)** above the button. This is the number of seconds between **Start Stream** and the moment each sensor's orientation becomes zero. Every bone holds still during the delay and only movement after it is applied, so use the delay to put the sensors where the new start pose should be. It starts at 0, so the first sample after **Start Stream** is the start pose. **Zero Now** makes the current pose the new zero at once.
+7. Set **Capture Delay (s)** above the button. This is the number of seconds between **Start Stream** and the moment each sensor's orientation becomes zero. Every bone holds still during the delay and only movement after it is applied, so use the delay to put the sensors where the new start pose should be. It starts at 0, so the first sample after **Start Stream** is the start pose.
 8. **Start Stream**. With no port selected the button reads **Start Stream (Auto Port)**: it waits for the port watcher to find the board, then starts on it. A saved port whose board has been unplugged is cleared on its own, so the button falls back to the auto path instead of failing to open it. **Stop Stream** ends the session; starting again re-reads the port list. The panel counts down the capture delay, then the newest sample becomes the start pose and the bones start to move. **Stop Stream** does not change the bones. The next start puts the bones at rest and the angle at that moment becomes zero.
-9. **Record** appears only while the stream runs. Press it at the start of the take and the panel shows the key count; the button turns into **Stop Recording**. Each new frame gets a key on every driven bone, starting at the frame where you pressed it. Keys use linear interpolation. The take is held in memory while it runs, so the viewport keeps showing the live motion. **Stop Recording** writes the keys and deletes the old keys between the start and stop frames; keys outside that range stay. If a driven bone already has keys, a warning asks first: **I know** replaces the keys in that range and **Cancel** keeps the old animation. **Stop Stream** ends the take too. The timeline does not move with the take. Press **Stop Recording**, then play or scrub the timeline to review the keys.
-
-While streaming the panel shows **Sensors on the line**, which is the count the add-on is currently reading from each incoming line. It also shows a health line: lines per second, seconds since the last sample, and how many lines were skipped. A check mark means a sample arrived within the last second. A red warning means the line has gone quiet.
+9. **Record** appears only while the stream runs. Press it at the start of the take and the panel shows the seconds left; the button turns into **Stop Recording**. Each new frame gets a key on every driven bone, starting at the frame where you pressed it. Keys use linear interpolation. The take is held in memory while it runs, so the viewport keeps showing the live motion. A take stops by itself after 30 seconds. **Stop Recording** writes the keys and deletes the old keys between the start and stop frames; keys outside that range stay. If a driven bone already has keys, a warning asks first: **I know** replaces the keys in that range and **Cancel** keeps the old animation. **Stop Stream** ends the take too. The timeline does not move with the take. Press **Stop Recording**, then play or scrub the timeline to review the keys.
 
 Probing opens every port, one short look per port. A port that sends no bytes is dropped after 0.6 seconds, and a port that sends bytes but no samples is dropped after 2 seconds. Each port is tried twice, then left alone until it is unplugged; a board that is plugged into a new port is tested at once, without scanning the ports that already answered. Opening a port can reset an ESP32, and the board starts sending again by itself. Probing runs on every port at once, and one port that sends samples ends the wait at once, so a second port cannot delay the board.
 
 Smoothing is a spherical filter: each frame turns a bone part of the way to the newest orientation along the shortest arc instead of snapping to it. Higher is smoother but laggier, lower is snappier but noisier. Every sensor has its own factor, so two boards that shake differently can be tuned separately. Filter state is cleared when a stream starts, so each take starts from the pose the bones already have. Mounting matters more than filtering. A sensor taped loosely to a prop will shimmy no matter what.
-
-The **Diagnostics** box at the bottom has **Copy Diagnostics**. It copies the add-on version, Blender version, port, stream state, sample count, lines per second, skipped lines, detected port, armature name, and every sensor row with its bone, axes, signs and **Smooth** value. Paste it into a bug report.
 
 The capture delay is read when you press **Start Stream**, so set it before starting. It starts at 0, so the first sample becomes the start pose. The start orientation is taken from the newest sample after the delay ends. Every stream starts from the rest pose. The bones hold still until the delay ends. The port and the options are stored in the .blend, so they come back when you open the file.
 
@@ -217,7 +210,7 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 | No ports in the port menu | Charge-only USB cable, or missing driver. Many ESP32-S3 boards need CP210x or CH340 drivers. |
 | `Serial error: could not open port ...` | The port is held by another program, usually the Arduino Serial Monitor or Plotter. Close it. |
 | "No BoneBridge board answered on any port" | Nothing on any port is sending sample lines. Check the Serial Monitor, confirm the **USB CDC On Boot** setting, and make sure the sketch prints bare comma-separated numbers with no labels. |
-| "Auto detect: paused" | The watcher stopped after 20 minutes with no board seen, and cleared the port it had found. Press **Start Stream** to start it again. |
+| Start Stream says no board answered | The watcher stopped after 20 minutes with no board seen, and cleared the port it had found. Press **Start Stream** to start it again. |
 | `ModuleNotFoundError: No module named 'serial'` | The add-on could not load its bundled wheel, usually because the zip was installed without its `wheels` folder. Reinstall `addon/bone_bridge.zip`, restart Blender, and if it still fails use [If `pyserial` still will not load](#if-pyserial-still-will-not-load). |
 | `import serial` works in a terminal but not in Blender | The add-on does not use a system Python, so a copy installed there does not help. The zip brings its own copy, so reinstall it. |
 | Port listed, nothing moves | `USB CDC On Boot` is disabled, or it is the wrong port. Open the Serial Monitor at 115200 to see whether numbers arrive, then close it. |
@@ -225,7 +218,7 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 | Only one bone moves | The other rows have no bone assigned, so they are ignored. Pick a bone in each row. |
 | An extra sensor row appeared | The sketch prints more quaternions than you have sensors. Trim the sketch's output to one quaternion per sensor, because the rows follow the line. |
 | Rows stay after unplugging | Expected: the rows and their bone picks are kept, so picking the port again needs no new setup. The dead port clears itself. |
-| Sensors on the line shows 0 or 1 | The line is not a clean multiple of four, so it is being dropped. Count the values in the Serial Monitor. |
+| Sensor rows do not appear | No quaternion line is arriving on the port. Count the values in the Serial Monitor. |
 | Rows swapped between bones | Rows follow wire order. Row 1 is the first quaternion on the line, so swap the bone fields or reorder the sketch's output. |
 | Wrong axes / mirrored motion | Click the **Axes** refresh button on that sensor row to try the next full mapping, or fix it by hand with the **Roll**, **Pitch** and **Yaw** channels and their **+/-** buttons. Picking an axis another channel already uses swaps the two channels, so the row stays a full mapping. The signed swap is applied to the whole quaternion, so combined rotations stay correct. Axis and sign combinations that make a mirror turn the bone the other way; flip one sign to make a real rotation. |
 | Bone flips or spins near 90 degrees of pitch | The board is still running the old Euler sketch. Reflash the bundled quaternion sketch and use add-on 1.8.0 or later. |
@@ -233,9 +226,9 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 | Jittery motion | Mount the sensors rigidly, raise the **Smooth** value on that sensor's row, or raise the report interval in `enableReport` for a lower sample rate. |
 | Recording warns about existing keys | The driven bones already have keys in the active action. **Cancel** keeps them, and **I know** replaces the keys between the take's start and stop frames. |
 | Live pose stops while the animation plays | Expected: live sensor pose pauses during playback and returns when playback stops. The stream stays on. |
-| Health line shows 0.0 lines/s | No quaternion line has arrived yet, or another program holds the port. Check the Serial Monitor and close it. |
+| Recording stops by itself | A take is limited to 30 seconds. Press **Record** again to record the next part. |
 | Port or options reset in another file | Port and options are saved per .blend. Save the file to keep them. |
-| Bone slowly turns while the sensors are still | Yaw drift from the game rotation vector. Press **Zero Now**, or press **Stop Stream** and **Start Stream** to set a new zero. |
+| Bone slowly turns while the sensors are still | Yaw drift from the game rotation vector. Press **Stop Stream** and **Start Stream** to set a new zero. |
 
 ### If `pyserial` still will not load
 
@@ -266,13 +259,9 @@ The snippet asks Blender where its Python lives, then installs `pyserial` into B
 - [x] Pose capture delay before the stream start pose
 - [x] Record the live stream as keyframes
 - [x] Quaternion transport (no gimbal lock)
-- [x] Baud rate and I2C address shown in the panel as read-only values
-- [x] Zero Now
-- [x] Stream health line
 - [x] Linear interpolation on recorded keys
 - [x] Port and options saved in the .blend
 - [x] Warning before a take adds keys to animated bones
-- [x] Copy Diagnostics button
 - [ ] Copy Rotation constraint driving, with a warning before it changes animated bones
 - [ ] New action per take, with a warning before it replaces an action
 - [ ] Two ports at once
@@ -285,4 +274,4 @@ Firmware for other sensors and boards is not planned here. Bug reports and Blend
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE).
