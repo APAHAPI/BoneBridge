@@ -86,7 +86,7 @@ For several boards, each sketch needs to read its own sensor and print one quate
 
 Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bonebridge.zip` → enable **BoneBridge**.
 
-The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bonebridge/` if you want to read or change it.
+The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender extracts it into the extension's own `site-packages` when the zip is installed, and nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bonebridge/` if you want to read or change it.
 
 The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge (free version)**.
 

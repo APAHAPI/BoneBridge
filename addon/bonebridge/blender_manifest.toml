@@ -9,5 +9,4 @@ website = "https://github.com/APAHAPI/BoneBridge"
 tags = ["Animation", "Rigging"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
-[build]
 wheels = ["./wheels/pyserial-3.5-py2.py3-none-any.whl"]

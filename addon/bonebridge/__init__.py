@@ -11,49 +11,16 @@ bl_info = {
 import bpy
 import math
 import os
-import sys
 import threading
 import time
 
-def _load_serial():
-    """Import pyserial, falling back to the wheel bundled with the add-on.
-
-    Blender installs the manifest wheel into the extension's site-packages.
-    A legacy add-on install, or a copy loaded from a source folder, never runs
-    that step, so put the bundled wheel on sys.path and try again.
-    """
-    try:
-        import serial
-        import serial.tools.list_ports
-        return serial
-    except ImportError:
-        pass
-
-    wheels = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wheels")
-    try:
-        names = sorted(os.listdir(wheels))
-    except OSError:
-        names = []
-    found = False
-    for name in names:
-        if name.endswith(".whl"):
-            path = os.path.join(wheels, name)
-            if path not in sys.path:
-                sys.path.insert(0, path)
-            found = True
-    if not found:
-        return None
-
-    import importlib
-    importlib.invalidate_caches()
-    try:
-        import serial
-        import serial.tools.list_ports
-        return serial
-    except ImportError:
-        return None
-
-serial = _load_serial()
+# The manifest lists the bundled pyserial wheel, so Blender extracts it into
+# the extension's site-packages and a plain import finds it.
+try:
+    import serial
+    import serial.tools.list_ports
+except ImportError:
+    serial = None
 
 MISSING_SERIAL = (
     "pyserial could not be loaded from the bundled wheel. Reinstall the full "
