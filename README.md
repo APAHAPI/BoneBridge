@@ -8,25 +8,6 @@ BoneBridge is also the name of the project, the company, and the hardware and pa
 
 The add-on only rotates bones. It does not read translation or acceleration.
 
-## Free vs paid
-
-| Feature | Free (this repo) | Paid |
-| --- | --- | --- |
-| Sensors per stream | 2 | 16 |
-| Serial line: `w,x,y,z` per sensor, 115200 baud, one line per sample | Yes | Yes |
-| One row per sensor with bone, **Smooth**, **Roll**/**Pitch**/**Yaw**, signs and **Axes** cycle | Yes | Yes |
-| Quaternion rotation to the bone, no gimbal lock | Yes | Yes |
-| Automatic port detection, manual port menu, saved port that clears itself | Yes | Yes |
-| **Capture Delay** | Yes | Yes |
-| Recording to keyframes with linear interpolation, replaces old keys in the take range, warns on animated bones | Yes, 30 s limit | Yes |
-| Port and options saved in the .blend | Yes | Yes |
-| **Zero Now** | No | Yes |
-| **Auto Re-Zero When Still** | No | Yes |
-| **Keep Final Pose** | No | Yes |
-| Stream health line: lines per second, sample age, skipped lines | No | Yes |
-| **Copy Diagnostics** | No | Yes |
-| License | GPL-3.0-or-later | Separate paid product |
-
 ## Serial contract
 
 One line per sample at **115200 baud**. Each sensor prints four comma-separated floats, `w,x,y,z`, as a unit quaternion. Sensor order is fixed. The add-on counts sensors by dividing the values on a line by four, so a line that is not a clean multiple of four, or that holds non-numeric text, is skipped.
@@ -209,3 +190,17 @@ Firmware for other sensors and boards is not planned here. Bug reports and Blend
 The add-on source in this repo is open source under GPL-3.0-or-later. See [LICENSE](LICENSE). The BoneBridge name, the hardware, and the paid tier are separate and are not covered by this license.
 
 BoneBridge is not affiliated with or endorsed by the Blender Foundation. The add-on is a regular Blender 4.2+ extension, and this repo claims no approval from the Blender Extensions platform.
+
+## Free vs paid
+
+The paid version is a separate product. It funds the free add-on and adds the features below.
+
+| Feature | Free (this repo) | Paid |
+| --- | --- | --- |
+| Sensors per stream | 2 | 16 |
+| No gimbal lock (full 360° on all axis) | Yes | Yes |
+| Capture Delay | Yes | Yes |
+| Record animation | 30 s | Unlimited |
+| Port and options saved in the .blend | Yes | Yes |
+| Auto-Calibration | No | Yes |
+| Stream health | No | Yes |
