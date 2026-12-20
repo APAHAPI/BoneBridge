@@ -69,27 +69,6 @@ The bone pick is a name, not a reference, so a row keeps working after the armat
 
 Bones only move when a row has a bone assigned. An empty row is read and ignored, so the stream never drives the active pose bone or any bone you did not pick on a row.
 
-## Mounting near metal and magnets
-
-The sketch asks the BNO085 for the game rotation vector. That output fuses the accelerometer and the gyroscope only, so it does not read the magnetometer. Magnets and metal therefore do not change the quaternion, and two sensors can sit 30 mm from the ESP32-S3 shield can with no effect.
-
-Metal only matters if you change the sketch to `SH2_ROTATION_VECTOR`, which uses the magnetometer for absolute yaw. These distances then apply:
-
-| Source | Safe distance |
-| --- | --- |
-| Small neodymium magnet | 30 cm or more |
-| Speaker magnet, motor, phone, laptop | 30 cm or more |
-| Steel plate, tool, table frame | 20 cm |
-| Steel screw, zipper, buckle | 3 cm to 5 cm |
-| ESP32-S3 shield can, steel | 10 mm to 30 mm |
-| Aluminium, brass, copper, titanium, plastic | No limit |
-
-Only ferromagnetic metal matters: iron, steel, nickel, cobalt, and 400-series stainless. Aluminium, copper, brass, titanium, most 300-series stainless, plastic and carbon fibre do not change a steady magnetic field at any distance.
-
-A steel part that never moves relative to the sensor gives a fixed offset, and the BNO085 calibration can remove that offset. A part that moves, such as a buckle or a tool in a pocket, cannot be removed, so keep it away. The 7 mm figure from NXP is for a low-permeability shield, such as nickel-silver or aluminium. A steel can gives a stronger offset, so keep it 10 mm to 30 mm away. The worst spot is directly above or below the centre of a shield can, so offset the sensor sideways, not only upward.
-
-Even with the current sketch, keep magnets and motors 30 cm from a sensor, so the suit also works if you test absolute yaw later. Use brass or nylon standoffs, not steel screws, within 5 cm of a sensor.
-
 ## Bundled firmware
 
 | Sensor | Board | Bus | Firmware |
