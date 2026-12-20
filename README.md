@@ -4,7 +4,7 @@
 
 BoneBridge is a Blender 4.x add-on that reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. This repo maintains one setup: a BNO085 on an ESP32-S3, over I2C or SPI. The add-on only understands the serial line, so a different board can be made to work by adapting the sketch.
 
-The install file is `addon/bone_bridge.zip`, built from the source in `addon/bone_bridge/`. The add-on supports up to 2 sensors. Each stream starts from the rest pose.
+The install file is `addon/bonebridge.zip`, built from the source in `addon/bonebridge/`. The add-on supports up to 2 sensors. Each stream starts from the rest pose.
 
 ## Scope
 
@@ -105,9 +105,9 @@ For several boards, each sketch needs to read its own sensor and print one quate
 
 ### 1. Install the add-on
 
-Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bone_bridge.zip` → enable **BoneBridge**.
+Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bonebridge.zip` → enable **BoneBridge**.
 
-The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bone_bridge/` if you want to read or change it.
+The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bonebridge/` if you want to read or change it.
 
 The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge**.
 
@@ -211,7 +211,7 @@ Whatever the agent writes, check it in the Serial Monitor at 115200 first: you s
 | `Serial error: could not open port ...` | The port is held by another program, usually the Arduino Serial Monitor or Plotter. Close it. |
 | "No BoneBridge board answered on any port" | Nothing on any port is sending sample lines. Check the Serial Monitor, confirm the **USB CDC On Boot** setting, and make sure the sketch prints bare comma-separated numbers with no labels. |
 | Start Stream says no board answered | The watcher stopped after 20 minutes with no board seen, and cleared the port it had found. Press **Start Stream** to start it again. |
-| `ModuleNotFoundError: No module named 'serial'` | The add-on could not load its bundled wheel, usually because the zip was installed without its `wheels` folder. Reinstall `addon/bone_bridge.zip`, restart Blender, and if it still fails use [If `pyserial` still will not load](#if-pyserial-still-will-not-load). |
+| `ModuleNotFoundError: No module named 'serial'` | The add-on could not load its bundled wheel, usually because the zip was installed without its `wheels` folder. Reinstall `addon/bonebridge.zip`, restart Blender, and if it still fails use [If `pyserial` still will not load](#if-pyserial-still-will-not-load). |
 | `import serial` works in a terminal but not in Blender | The add-on does not use a system Python, so a copy installed there does not help. The zip brings its own copy, so reinstall it. |
 | Port listed, nothing moves | `USB CDC On Boot` is disabled, or it is the wrong port. Open the Serial Monitor at 115200 to see whether numbers arrive, then close it. |
 | Bone never moves | Armature is not in Pose Mode, the row has no bone, or the named bone does not exist. |

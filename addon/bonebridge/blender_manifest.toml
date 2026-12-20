@@ -1,5 +1,5 @@
 schema_version = "1.0.0"
-id = "bone_bridge_free"
+id = "bonebridge_free"
 name = "BoneBridge"
 version = "1.11.0"
 tagline = "Drives up to 2 pose bones from IMU sensors over serial"

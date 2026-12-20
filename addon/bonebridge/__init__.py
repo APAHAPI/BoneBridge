@@ -57,7 +57,7 @@ serial = _load_serial()
 
 MISSING_SERIAL = (
     "pyserial could not be loaded from the bundled wheel. Reinstall the full "
-    "bone_bridge.zip, or run pip install pyserial in Blender's Python."
+    "bonebridge.zip, or run pip install pyserial in Blender's Python."
 )
 
 ser_connection = None
