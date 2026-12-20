@@ -175,25 +175,9 @@ subprocess.check_call([
 
 Confirm with `import serial; print(serial.__version__)` in the console.
 
-## Contributing
-
-Firmware for other sensors and boards is not planned here. Bug reports and Blender-side fixes are welcome. Keep hardware adaptations in your fork.
-
-## Links
-
-- Repository: <https://github.com/APAHAPI/BoneBridge>
-- Ko-fi (DONATE): <https://ko-fi.com/apahapi>
-- Gumroad (BUY FULL VERSION): <https://apahapi.gumroad.com/l/bonebridge_addon>
-
-## License
-
-The add-on source in this repo is open source under GPL-3.0-or-later. See [LICENSE](LICENSE). The BoneBridge name, the hardware, and the paid tier are separate and are not covered by this license.
-
-BoneBridge is not affiliated with or endorsed by the Blender Foundation. The add-on is a regular Blender 4.2+ extension, and this repo claims no approval from the Blender Extensions platform.
-
 ## Free vs paid
 
-The paid version is a separate product. It funds the free add-on and adds the features below.
+The paid version is a separate product. It funds the free add-on and adds the features below. Rows marked Planned are on the paid roadmap.
 
 | Feature | Free (this repo) | Paid |
 | --- | --- | --- |
@@ -204,3 +188,24 @@ The paid version is a separate product. It funds the free add-on and adds the fe
 | Port and options saved in the .blend | Yes | Yes |
 | Auto-Calibration | No | Yes |
 | Stream health | No | Yes |
+| Two ports at once | No | Planned |
+| Bluetooth port | No | Planned |
+| Name each sensor | No | Planned |
+| Save, load and delete sensor presets | No | Planned |
+| Copy Rotation constraint driving | No | Planned |
+| New action per take | No | Planned |
+
+## Contributing
+
+Firmware for other sensors and boards is not planned here. Bug reports and Blender-side fixes are welcome. Keep hardware adaptations in your fork.
+
+## Links
+
+- Ko-fi (DONATE): <https://ko-fi.com/apahapi>
+- Gumroad (BUY FULL VERSION): <https://apahapi.gumroad.com/l/bonebridge_addon>
+
+## License
+
+The add-on source in this repo is open source under GPL-3.0-or-later. See [LICENSE](LICENSE). The BoneBridge name, the hardware, and the paid tier are separate and are not covered by this license.
+
+BoneBridge is not affiliated with or endorsed by the Blender Foundation. The add-on is a regular Blender 4.2+ extension, and this repo claims no approval from the Blender Extensions platform.
