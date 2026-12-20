@@ -11,6 +11,9 @@
   If your board uses different pins, change SDA_PIN and SCL_PIN below.
 
   Output: w,x,y,z (unit quaternion) at 115200 baud, one line per sample.
+  Reports run at 50 Hz. The loop polls every 1 ms, so no sample is missed.
+  Keep the sensor still for
+  the first few seconds after power on, while the gyro calibrates.
 */
 
 #include <Wire.h>
@@ -37,7 +40,8 @@ void setup(void) {
   }
   
   Serial.println("BNO085 found successfully via I2C!");
-  bno08x.enableReport(SH2_GAME_ROTATION_VECTOR);
+  // 20 ms reports, and a 1 ms poll catches every one
+  bno08x.enableReport(SH2_GAME_ROTATION_VECTOR, 20000);
 }
 
 void loop(void) {
@@ -60,5 +64,5 @@ void loop(void) {
       }
     }
   }
-  delay(20);
+  delay(1);
 }
