@@ -71,7 +71,7 @@ Bones only move when a row has a bone assigned. An empty row is read and ignored
 
 ## Mounting near metal and magnets
 
-The sketch asks the BNO085 for the game rotation vector. That output fuses the accelerometer and the gyroscope only, so it does not read the magnetometer. Magnets and metal therefore do not change the quaternion, and three sensors can sit 30 mm from the ESP32-S3 shield can with no effect.
+The sketch asks the BNO085 for the game rotation vector. That output fuses the accelerometer and the gyroscope only, so it does not read the magnetometer. Magnets and metal therefore do not change the quaternion, and two sensors can sit 30 mm from the ESP32-S3 shield can with no effect.
 
 Metal only matters if you change the sketch to `SH2_ROTATION_VECTOR`, which uses the magnetometer for absolute yaw. These distances then apply:
 
@@ -109,7 +109,7 @@ Edit → Preferences → Add-ons → dropdown (top right) → **Install from Dis
 
 The zip is a Blender 4.2+ extension. It declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages` when the zip is installed. If Blender does not run that step, for example for a legacy add-on install, the add-on loads the wheel from its own `wheels` folder, so nothing has to be added to Blender's Python by hand. The readable source lives in `addon/bonebridge/` if you want to read or change it.
 
-The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge**.
+The panel appears in the 3D Viewport sidebar (`N`) as the **BoneBridge** tab, with the title **BoneBridge (free version)**.
 
 ### 2. Flash the firmware
 
@@ -156,7 +156,7 @@ Both sketches stream at 115200 baud, which is what the add-on expects. That spee
 2. Open the sidebar (`N`) → **BoneBridge**.
 3. **Sensor Bones** lists one row per sensor, already sized from what the board sends. Give each row a bone.
 4. Set each row's **Smooth** value. It runs from `0.01` to `1.00` and starts at `0.75`; `0.01` follows the sensor at once, and `1.00` is the smoothest. Each sensor is filtered on its own, so a noisy board can be calmed without adding lag to the others.
-5. Leave **Port** on *No port selected* to let the add-on find the board on its own, or open the port menu and pick one if you have several devices attached. Picking a port puts its rows back at once, then reads the port, so there is one row per quaternion on its line before you start. A port that sends no quaternion line has no rows. The line under the menu says whether it is reading the port, watching the ports, or has already found a board.
+5. Leave **Port** on *No port selected* to let the add-on find the board on its own, or open the port menu and pick one if you have several devices attached. Picking a port puts its rows back at once, then reads the port, so there is one row per quaternion on its line before you start. A port that sends no quaternion line has no rows. While the add-on reads a picked port, a line under the menu says **Reading the port for sensors**, and the **Sensor Bones** box shows **Detected: N sensor(s)** once the count is known.
 6. Optional: on each sensor row, choose which sensor axis feeds each bone axis and flip any sign with **+/-**. Picking an axis that another channel already uses swaps the two, so the row always keeps a full mapping. The signed swap is applied to the whole quaternion, so rotations that mix axes stay correct. If the bone turns the other way, the axes and signs make a mirror; flip one sign to make a real rotation. If you are not sure which axes match, click the **Axes** refresh button on that row and keep clicking until the bone follows the sensor. Every row keeps its own mapping, so two boards mounted differently can still match.
 7. Set **Capture Delay (s)** above the button. This is the number of seconds between **Start Stream** and the moment each sensor's orientation becomes zero. Every bone holds still during the delay and only movement after it is applied, so use the delay to put the sensors where the new start pose should be. It starts at 0, so the first sample after **Start Stream** is the start pose.
 8. **Start Stream**. With no port selected the button reads **Start Stream (Auto Port)**: it waits for the port watcher to find the board, then starts on it. A saved port whose board has been unplugged is cleared on its own, so the button falls back to the auto path instead of failing to open it. **Stop Stream** ends the session; starting again re-reads the port list. The panel counts down the capture delay, then the newest sample becomes the start pose and the bones start to move. **Stop Stream** does not change the bones. The next start puts the bones at rest and the angle at that moment becomes zero.
@@ -262,11 +262,7 @@ The snippet asks Blender where its Python lives, then installs `pyserial` into B
 - [x] Linear interpolation on recorded keys
 - [x] Port and options saved in the .blend
 - [x] Warning before a take adds keys to animated bones
-- [ ] Copy Rotation constraint driving, with a warning before it changes animated bones
-- [ ] New action per take, with a warning before it replaces an action
-- [ ] Two ports at once
-- [ ] Bluetooth port
-- [ ] Headless Blender check
+- [x] 30 second recording limit
 
 ## Contributing
 
