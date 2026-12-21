@@ -189,6 +189,8 @@ The paid version is a separate product. It funds the free add-on and adds the fe
 | Copy Rotation constraint driving | No | Planned |
 | New action per take | No | Planned |
 
+And a bunch of other features that you can find in the paid add-on [description](https://apahapi.gumroad.com/l/bonebridge_addon).
+
 ## Links
 
 - Ko-fi (DONATE): <https://ko-fi.com/apahapi>
