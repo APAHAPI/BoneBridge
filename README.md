@@ -1,6 +1,6 @@
 # BoneBridge Add-on
 
-BoneBridge add-on is a Blender add-on under GPL-3.0-or-later. This repo is the free, open-source edition. It reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. The reference setup is a BNO085 on an ESP32-S3 over I2C or SPI, and it is the only setup maintained here but it isn't locked, meaning any board with any 9-DoF IMU will work.
+BoneBridge Add-on is a Blender add-on under GPL-3.0-or-later. This repo is the free, open-source edition. It reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. The reference setup is a BNO085 on an ESP32-S3 over I2C or SPI, and it is the only setup maintained here but it isn't locked, meaning any board with any 9-DoF IMU will work.
 
 BoneBridge is also the name of the project, the company, and the hardware and paid ecosystem around this add-on. The paid tier is a separate product and is not in this repo.
 
@@ -26,7 +26,7 @@ N is the number of sensors on the line. In the free build N is at most 2.
 - The axis pickers build a signed swap of the sensor axes. The add-on applies it to the whole quaternion, so mixed rotations stay correct. Picking an axis another channel uses swaps the two. **Axes** cycles the six full mappings.
 - **Capture Delay** holds the bones still before the start pose is taken. Each stream starts from the rest pose.
 - **Record** writes one key on each new timeline frame for every driven bone, from the raw sensor pose, with linear interpolation. A take stops by itself after 30 seconds. Old keys between the take's start and stop frames are replaced; keys outside that range stay. If a driven bone already has keys, a warning offers **I know** and **Cancel**. Live pose pauses while the timeline plays.
-- Port and options are saved in the .blend .
+- Port and options are saved in the .blend.
 
 ## Bundled firmware
 
@@ -43,15 +43,15 @@ For more than one sensor, adapt the sketch to read every sensor and print one qu
 
 ### 1. Install the add-on
 
-Edit → Preferences → Get Extensions → Search "BoneBridge" → Click **Install**.
+Edit → Preferences → Get Extensions → Search "BoneBridge Add-on" → Click **Install**.
 
-The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge** tab.
+The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge Add-on** tab.
 
 ### 2. Flash the firmware (Watch out!!!)
 
-Firmware heavily depends on your board and sensor type, the add-on doesn't care what type you use, it just expect the correct output format. That means you need a [different Arduino IDE sketch](#You-have-a-different-board?).
+Firmware heavily depends on your board and sensor type, the add-on doesn't care what type you use, it just expects the correct output format. That means you need a [different Arduino IDE sketch](#you-have-a-different-board).
 
-In this example, i used esp32s3 and bno085 IMU:
+In this example, I used ESP32-S3 and BNO085 IMU:
 
 1. **Boards Manager** → install *esp32* by Espressif Systems.
 2. **Library Manager** → install *Adafruit BNO08x* and *Adafruit BusIO*. The library works with any BNO085 board.
@@ -101,7 +101,7 @@ Generic BNO085 boards often use I2C address `0x4A` (ADD, SA0 or DI low) or `0x4B
 
 A port that sends no bytes is dropped after 0.6 seconds, and a port that sends bytes but no samples is dropped after 2 seconds. The watcher stops after 20 minutes with no board seen and clears the found port; press **Start Stream** to start it again. Probing opens a port that can reset the ESP32; the board starts sending again by itself.
 
-The port and options are saved in the .blend. Filter state is cleared when a stream starts. During timeline playback the live pose pauses and returns when playback stops; the stream stays on. If playback starts during a take, the take pauses too.
+Filter state is cleared when a stream starts. During timeline playback the live pose pauses and returns when playback stops; the stream stays on. If playback starts during a take, the take pauses too.
 
 ## You have a different board?
 
@@ -171,12 +171,12 @@ Confirm with `import serial; print(serial.__version__)` in the console.
 
 ## Free vs paid
 
-The paid version is a separate product. It funds the free add-on and adds the features below. Rows marked Planned are on the paid roadmap.
+The paid version is a separate product. It funds the free add-on and adds the features below.
 
 | Feature | Free (this repo) | Paid |
 | --- | --- | --- |
 | Sensors per stream | 2 | 16 |
-| No gimbal lock (full 360° on all axis) | Yes | Yes |
+| No gimbal lock (full 360° on all axes) | Yes | Yes |
 | Capture Delay | Yes | Yes |
 | Record animation | 30 s | Unlimited |
 | Port and options saved in the .blend | Yes | Yes |

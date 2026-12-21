@@ -1,9 +1,9 @@
 bl_info = {
-    "name": "BoneBridge",
+    "name": "BoneBridge Add-on",
     "author": "BoneBridge contributors",
     "version": (1, 11, 0),
     "blender": (4, 0, 0),
-    "location": "View3D > Sidebar > BoneBridge",
+    "location": "View3D > Sidebar > BoneBridge Add-on",
     "description": "Drives pose bone rotation from up to 2 IMU sensors streamed over serial",
     "category": "Animation",
 }
@@ -1575,11 +1575,11 @@ class MPU_OT_CycleAxes(bpy.types.Operator):
 
 
 class MPU_PT_Panel(bpy.types.Panel):
-    bl_label = "BoneBridge (free version)"
+    bl_label = "BoneBridge Add-on (free version)"
     bl_idname = "VIEW3D_PT_mpu_linker"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = "BoneBridge"
+    bl_category = "BoneBridge Add-on"
 
     def draw(self, context):
         layout = self.layout

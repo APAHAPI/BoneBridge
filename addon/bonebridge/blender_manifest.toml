@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "bonebridge_free"
-name = "BoneBridge"
+name = "BoneBridge Add-on"
 version = "1.11.0"
 tagline = "Drives up to 2 pose bones from IMU sensors over serial"
 maintainer = "BoneBridge contributors <apahapi.contact@gmail.com>"
