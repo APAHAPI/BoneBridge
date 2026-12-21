@@ -1,8 +1,6 @@
 # BoneBridge
 
-**Drive Blender pose bones with BNO085 IMU sensors over serial.**
-
-BoneBridge is a Blender 4.2+ add-on (extension id `bonebridge_free`, version 1.11.0) under GPL-3.0-or-later. This repo is the free, open-source edition. It reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. The reference setup is a BNO085 on an ESP32-S3 over I2C or SPI, and it is the only setup maintained here.
+BoneBridge is a Blender add-on under GPL-3.0-or-later. This repo is the free, open-source edition. It reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. The reference setup is a BNO085 on an ESP32-S3 over I2C or SPI, and it is the only setup maintained here but it isn't locked, meaning any board with any 9-DoF IMU will work.
 
 BoneBridge is also the name of the project, the company, and the hardware and paid ecosystem around this add-on. The paid tier is a separate product and is not in this repo.
 
@@ -28,8 +26,7 @@ N is the number of sensors on the line. In the free build N is at most 2.
 - The axis pickers build a signed swap of the sensor axes. The add-on applies it to the whole quaternion, so mixed rotations stay correct. Picking an axis another channel uses swaps the two. **Axes** cycles the six full mappings.
 - **Capture Delay** holds the bones still before the start pose is taken. Each stream starts from the rest pose.
 - **Record** writes one key on each new timeline frame for every driven bone, from the raw sensor pose, with linear interpolation. A take stops by itself after 30 seconds. Old keys between the take's start and stop frames are replaced; keys outside that range stay. If a driven bone already has keys, a warning offers **I know** and **Cancel**. Live pose pauses while the timeline plays.
-- Port and options are saved in the .blend.
-- **DONATE** and **BUY FULL VERSION** buttons open Ko-fi and Gumroad. See [Links](#links).
+- Port and options are saved in the .blend .
 
 ## Bundled firmware
 
@@ -38,12 +35,7 @@ N is the number of sensors on the line. In the free build N is at most 2.
 | BNO085 | ESP32-S3 | I2C | [`firmware/I2C/esp32s3_bno085_I2C`](firmware/I2C/esp32s3_bno085_I2C) |
 | BNO085 | ESP32-S3 | SPI | [`firmware/SPI/esp32s3_bno085_SPI`](firmware/SPI/esp32s3_bno085_SPI) |
 
-Both sketches are single-sensor examples. They print `w,x,y,z` at 115200 baud with 5 decimals, request a report every 20 ms (50 Hz), and poll the sensor every 1 ms.
-
-| Sketch | Pins in the sketch | Notes |
-| --- | --- | --- |
-| `esp32s3_bno085_I2C` | `SDA_PIN 8`, `SCL_PIN 9` | Default I2C address `0x4A`. No reset pin (`BNO08X_RESET -1`). |
-| `esp32s3_bno085_SPI` | `BNO_CS 10`, `BNO_INT 9`, `BNO_RST 8` | `SCL`, `SDA` and `DI` use the ESP32-S3 default SPI pins: SCK 12, MISO 13, MOSI 11. P0 and P1 (PS0 and PS1) must be tied HIGH to 3V3. |
+Both sketches are single-sensor examples and work with any BNO085 board. They print `w,x,y,z` at 115200 baud with 5 decimals, request a report every 20 ms (50 Hz), and poll the sensor every 1 ms.
 
 For more than one sensor, adapt the sketch to read every sensor and print one quaternion per sensor on the same line in a fixed order. Connect only one board over USB.
 
@@ -51,22 +43,24 @@ For more than one sensor, adapt the sketch to read every sensor and print one qu
 
 ### 1. Install the add-on
 
-Edit → Preferences → Add-ons → dropdown (top right) → **Install from Disk…** → choose `addon/bonebridge.zip` → enable **BoneBridge**.
+Edit → Preferences → Get Extensions → Search "BoneBridge" → Click **Install**.
 
-The zip declares `pyserial` as a bundled wheel, so Blender installs it into the extension's own `site-packages`. The source is in `addon/bonebridge/`. The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge** tab, with the title **BoneBridge (free version)**.
+The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge** tab, with the title **BoneBridge**.
 
-### 2. Flash the firmware
+### 2. Flash the firmware (Watch out!!!)
 
-Arduino IDE 2.x:
+Firmware heavily depends on your board and sensor type, the add-on doesn't care what type you use, it just expect the correct output format. That means you need a [different Arduino IDE sketch](#You-have-a-different-board?).
+
+In this example, i used esp32s3 and bno085 IMU:
 
 1. **Boards Manager** → install *esp32* by Espressif Systems.
-2. **Library Manager** → install *Adafruit BNO08x* and *Adafruit BusIO*.
+2. **Library Manager** → install *Adafruit BNO08x* and *Adafruit BusIO*. The library works with any BNO085 board.
 3. Open the sketch for your wiring, from `firmware/I2C/` or `firmware/SPI/`.
 4. Select board **ESP32S3 Dev Module** and your port.
 5. Set **USB CDC On Boot: Enabled**. Without it, `Serial` does not reach the S3 native USB and Blender reads nothing.
 6. Upload.
 
-I2C wiring (Stemma QT cable):
+I2C wiring (Stemma QT cable or 4 jumper wires):
 
 | Wire | Function | ESP32-S3 pin |
 | --- | --- | --- |
@@ -90,9 +84,9 @@ SPI wiring:
 | P0 (PS0) | 3V3 |
 | P1 (PS1) | 3V3 |
 
-P0 and P1 (PS0 and PS1 on the BNO085) must be HIGH for SPI mode. If they are low, the sensor stays in I2C mode. Both sketches keep their pins in named constants at the top.
+P0 and P1 (same as PS0 and PS1) must be HIGH for SPI mode. If they are low, the sensor stays in I2C mode. For I2C, P0 and P1 must be LOW. Most boards tie them low. If your board does not, wire P0 and P1 to GND. Both sketches keep their pins in named constants at the top.
 
-Both sketches stream at 115200 baud. The ESP32-S3 native USB port ignores this speed. It matters only behind a USB to serial chip.
+Generic BNO085 boards often use I2C address `0x4A` (ADD, SA0 or DI low) or `0x4B` (ADD, SA0 or DI high). The I2C sketch tries `0x4A`, then `0x4B`. If neither answers, it prints an I2C bus scan in the Serial Monitor.
 
 ## Using it
 
@@ -100,7 +94,7 @@ Both sketches stream at 115200 baud. The ESP32-S3 native USB port ignores this s
 2. **Sensor Bones** lists one row per sensor, sized from the line. Give each row a bone.
 3. Set each row's **Smooth** value (`0.01` to `1.00`, default `0.75`).
 4. Leave **Port** on *No port selected* for automatic detection, or pick a port. Picking a port shows its rows at once, then reads the port to set the count. The **Sensor Bones** box shows **Detected: N sensor(s)**.
-5. Optional: set each row's **Roll**, **Pitch** and **Yaw** channels and **+/-** signs, or click **Axes** until the bone follows the sensor. If the bone turns the wrong way, flip one sign.
+5. Optional: set each row's **Roll**, **Pitch** and **Yaw** channels and **+/-** signs, or click **Axes** until the bone follows the sensor on the same axis. If the bone turns the wrong way on the same axis, flip one sign.
 6. Set **Capture Delay (s)**. The bones hold still during the delay, then the newest sample becomes the start pose. The delay is read when you press **Start Stream**.
 7. Press **Start Stream**. With no port it reads **Start Stream (Auto Port)** and waits for the watcher. A saved port whose board is gone clears itself. **Stop Stream** keeps the bones where they are.
 8. Press **Record** while streaming. **Stop Recording** writes the keys and deletes old keys between the start and stop frames. The timeline does not move during the take. Press **Stop Recording**, then play or scrub to review the keys.
@@ -188,16 +182,12 @@ The paid version is a separate product. It funds the free add-on and adds the fe
 | Port and options saved in the .blend | Yes | Yes |
 | Auto-Calibration | No | Yes |
 | Stream health | No | Yes |
-| Two ports at once | No | Planned |
-| Bluetooth port | No | Planned |
-| Name each sensor | No | Planned |
-| Save, load and delete sensor presets | No | Planned |
+| Multiple ports at once | No | Planned |
+| Wireless mode | No | Planned |
+| Sensor rename | No | Planned |
+| Sensor presets | No | Planned |
 | Copy Rotation constraint driving | No | Planned |
 | New action per take | No | Planned |
-
-## Contributing
-
-Firmware for other sensors and boards is not planned here. Bug reports and Blender-side fixes are welcome. Keep hardware adaptations in your fork.
 
 ## Links
 
@@ -206,6 +196,8 @@ Firmware for other sensors and boards is not planned here. Bug reports and Blend
 
 ## License
 
-The add-on source in this repo is open source under GPL-3.0-or-later. See [LICENSE](LICENSE). The BoneBridge name, the hardware, and the paid tier are separate and are not covered by this license.
+The add-on source in this repo is open source under GPL-3.0-or-later. See [LICENSE](LICENSE). 
+
+The BoneBridge name, the hardware, and the paid tier are separate and are not covered by this license.
 
 BoneBridge is not affiliated with or endorsed by the Blender Foundation. The add-on is a regular Blender 4.2+ extension, and this repo claims no approval from the Blender Extensions platform.

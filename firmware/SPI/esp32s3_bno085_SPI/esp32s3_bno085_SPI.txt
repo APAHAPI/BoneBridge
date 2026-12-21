@@ -1,20 +1,20 @@
 /*
-  BNO085 to ESP32-S3 over SPI (normal wiring)
+  BNO085 to ESP32-S3 over SPI
 
-Function   ESP32-S3 pin
-3.3V/VIN   3V3 (never use 5V)
-GND        GND
-SDA        GPIO 13
-SCL        GPIO 12
-DI	   GPIO 11
-CS	   GPIO 10
-INT	   GPIO 9
-RST	   GPIO 8
-P0	   3.3V/VIN
-P1	   3.3V/VIN
+BNO085 pin   Function   ESP32-S3 pin
+3.3V/VIN     3.3V       3V3 (never use 5V)
+GND          GND        GND
+SDA          MISO       GPIO 13
+SCL          SCK        GPIO 12
+DI           MOSI       GPIO 11
+CS           CS         GPIO 10
+INT          INT        GPIO 9
+RST          RST        GPIO 8
+P0           PS0        3.3V/VIN
+P1           PS1        3.3V/VIN
 
-
-  The PS0 and PS1 pins must be HIGH to trigger SPI protocol.
+  Works with any BNO085 board. PS0 and PS1 must be HIGH for SPI mode.
+  If they are low, the sensor stays in I2C mode.
   If your board uses different pins, change BNO_CS, BNO_INT and BNO_RST below.
 
   Output: w,x,y,z (unit quaternion) at 115200 baud, one line per sample.
@@ -39,12 +39,20 @@ void setup(void) {
 
   Serial.println("Initializing BNO085 via SPI...");
 
-  // Initialize via SPI using CS and INT pins
-  if (!bno.begin_SPI(BNO_CS, BNO_INT)) {
-    Serial.println("Failed to find BNO085 over SPI!");
+  delay(50);  // let the sensor finish its power-up boot
+
+  // Try a few times while the sensor boots
+  bool found = false;
+  for (uint8_t attempt = 0; attempt < 3 && !found; attempt++) {
+    found = bno.begin_SPI(BNO_CS, BNO_INT);
+    if (!found) delay(100);
+  }
+
+  if (!found) {
+    Serial.println("BNO085 not found over SPI - check wiring and PS0/PS1 HIGH!");
     while (1) delay(10);
   }
-  
+
   Serial.println("BNO085 found over SPI!");
   // 20 ms reports, and a 1 ms poll catches every one
   bno.enableReport(SH2_GAME_ROTATION_VECTOR, 20000);
