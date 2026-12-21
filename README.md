@@ -45,7 +45,7 @@ For more than one sensor, adapt the sketch to read every sensor and print one qu
 
 Edit → Preferences → Get Extensions → Search "BoneBridge" → Click **Install**.
 
-The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge** tab, with the title **BoneBridge**.
+The panel is in the 3D Viewport sidebar (`N`) under the **BoneBridge** tab.
 
 ### 2. Flash the firmware (Watch out!!!)
 
