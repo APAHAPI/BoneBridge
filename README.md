@@ -182,12 +182,12 @@ The paid version is a separate product. It funds the free add-on and adds the fe
 | Port and options saved in the .blend | Yes | Yes |
 | Auto-Calibration | No | Yes |
 | Stream health | No | Yes |
-| Multiple ports at once | No | Planned |
-| Wireless mode | No | Planned |
-| Sensor rename | No | Planned |
-| Sensor presets | No | Planned |
-| Copy Rotation constraint driving | No | Planned |
-| New action per take | No | Planned |
+| Multiple ports at once | No | Yes |
+| Wireless mode | No | Yes |
+| Sensor rename | No | Yes |
+| Sensor presets | No | Yes |
+| Copy Rotation constraint driving | No | Yes |
+| New action per take | No | Yes |
 
 And a bunch of other features that you can find in the paid add-on [description](https://apahapi.gumroad.com/l/bonebridge_addon).
 
