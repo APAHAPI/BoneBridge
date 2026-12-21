@@ -1,4 +1,4 @@
-# BoneBridge
+# BoneBridge Add-on
 
 BoneBridge add-on is a Blender add-on under GPL-3.0-or-later. This repo is the free, open-source edition. It reads orientation from up to 2 IMU sensors over a serial port and writes it to pose bones. The reference setup is a BNO085 on an ESP32-S3 over I2C or SPI, and it is the only setup maintained here but it isn't locked, meaning any board with any 9-DoF IMU will work.
 
