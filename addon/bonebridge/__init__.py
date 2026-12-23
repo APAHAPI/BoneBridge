@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BoneBridge Add-on",
     "author": "BoneBridge contributors",
-    "version": (1, 11, 0),
+    "version": (1, 12, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BoneBridge Add-on",
     "description": "Drives pose bone rotation from up to 2 IMU sensors streamed over serial",
@@ -11,7 +11,8 @@ bl_info = {
 import bpy
 import math
 import os
-import threading
+import subprocess
+import sys
 import time
 
 # The manifest lists the bundled pyserial wheel, so Blender extracts it into
@@ -27,7 +28,11 @@ MISSING_SERIAL = (
     "bonebridge.zip, or run pip install pyserial in Blender's Python."
 )
 
-ser_connection = None
+# The serial reader runs in its own Python process, so Blender never blocks
+# on a port and no thread runs inside Blender
+stream_proc = None
+stream_buf = b""
+stream_open = False
 streaming_active = False
 stream_lost = False
 
@@ -82,7 +87,8 @@ DISCONNECT_GRACE = 2.0
 PORT_CHECK_INTERVAL = 1.0
 
 auto_watch_active = False
-auto_watch_thread = None
+auto_next_poll = 0.0
+probe_jobs = []
 auto_last_seen = 0.0
 auto_pending = False
 auto_ports = []
@@ -100,9 +106,8 @@ port_sensors = {}
 preview_port = ""
 preview_sensors = 0
 preview_pending = False
-preview_token = 0
-preview_stop = None
-preview_done = None
+preview_proc = None
+preview_buf = b""
 # Bumped when a read of the picked port finishes, so the timer puts
 # the row count in step with that port
 preview_result = 0
@@ -187,266 +192,386 @@ def remember_sensors(device, count):
     if count:
         port_sensors[device] = count
 
-def probe_port(device, baud=None, timeout=AUTO_READ_TIMEOUT, stop=None):
-    """Look for samples on one port and report what it sends.
+def _python_executable():
+    """Python interpreter for the serial helper process.
 
-    Returns (lines, sensors, sent_bytes). A port that sends no bytes is left
-    after AUTO_EMPTY_TIMEOUT seconds, so a port from another device costs one
-    short look and never holds the board back.
+    Blender bundles Python. On some builds sys.executable is the Blender
+    binary, so fall back to the bundled interpreter next to it.
     """
-    if not baud:
-        baud = BAUD_RATE
-    connection = None
-    good = 0
-    sensors = 0
-    sent = False
+    exe = sys.executable
+    if exe and os.path.basename(exe).lower().startswith("python"):
+        return exe
+    candidates = []
+    prefix = sys.prefix
+    if prefix:
+        bin_dir = os.path.join(prefix, "bin")
+        candidates.append(os.path.join(bin_dir, "python.exe"))
+        candidates.append(os.path.join(bin_dir, "python3"))
+        candidates.append(os.path.join(bin_dir, "python3.%d" % bpy.app.version[1]))
     try:
-        connection = serial.Serial()
-        connection.port = device
-        connection.baudrate = baud
-        connection.timeout = 0.05
-        try:
-            # Leave the control lines low so opening the port does not reset the board
-            connection.dtr = False
-            connection.rts = False
-        except Exception:
-            pass
-        try:
-            connection.open()
-        except Exception:
-            if stop is not None and stop.is_set():
-                return 0, 0, False
-            # A board that is still coming back can refuse the port for a moment
-            time.sleep(0.1)
-            try:
-                connection.open()
-            except Exception:
-                return 0, 0, False
+        base = bpy.utils.resource_path('LOCAL')
+    except Exception:
+        base = ""
+    if base:
+        bin_dir = os.path.join(base, "python", "bin")
+        candidates.append(os.path.join(bin_dir, "python.exe"))
+        candidates.append(os.path.join(bin_dir, "python3"))
+        candidates.append(os.path.join(bin_dir, "python3.%d" % bpy.app.version[1]))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return ""
 
-        # The empty clock starts after open, because a slow driver open is not
-        # the same thing as a port that sends nothing
-        empty_deadline = time.monotonic() + AUTO_EMPTY_TIMEOUT
-        deadline = time.monotonic() + timeout
-        while good < AUTO_ENOUGH_LINES and time.monotonic() < deadline:
-            if stop is not None and stop.is_set():
-                break
-            if not sent and time.monotonic() >= empty_deadline:
-                break
-            try:
-                raw = connection.readline()
-            except Exception:
-                break
-            if not raw:
-                continue
-            sent = True
-            values = parse_line(raw.decode('utf-8', errors='ignore').strip())
-            if values is not None and all(abs(v) <= MAX_QUAT for v in values):
-                good += 1
-                sensors = max(sensors, len(values) // 4)
-    finally:
-        try:
-            if connection is not None and connection.is_open:
-                connection.close()
-        except Exception:
-            pass
-    return good, sensors, sent
 
-def probe_devices(devices, timeout=AUTO_READ_TIMEOUT, stop=None):
-    """Probe every port at once and return the first one sending samples.
+def _pyserial_dir():
+    """Folder that holds the pyserial package, so the helper can import it."""
+    path = getattr(serial, "__file__", "") if serial is not None else ""
+    if not path:
+        return ""
+    return os.path.dirname(os.path.dirname(os.path.abspath(path)))
 
-    Every port drops out by itself when it sends no bytes, so a silent port
-    never holds the board back. The wait ends as soon as one port sends enough
-    samples, or as soon as every probe has finished.
+
+def _spawn_helper(args):
+    """Start the serial helper process and return it, or None."""
+    python = _python_executable()
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bb_serial_helper.py")
+    if not python or not os.path.isfile(helper):
+        return None
+    command = [python]
+    command.extend(getattr(bpy.app, "python_args", ()))
+    command.extend([helper, "--pyserial", _pyserial_dir()])
+    command.extend(args)
+    options = {}
+    if os.name == "nt":
+        # Keep the helper's console window hidden
+        options["creationflags"] = 0x08000000
+    try:
+        return subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+            **options,
+        )
+    except Exception as e:
+        print(f"BoneBridge: the serial helper did not start: {e}")
+        return None
+
+
+def _read_pipe(proc):
+    """Bytes waiting on a child process stdout, or b"" when none are ready.
+
+    The read never blocks, so it is safe to call from a Blender timer.
     """
+    if proc is None or proc.stdout is None:
+        return b""
+    try:
+        fileno = proc.stdout.fileno()
+    except Exception:
+        return b""
+    try:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            available = wintypes.DWORD(0)
+            handle = msvcrt.get_osfhandle(fileno)
+            ok = ctypes.windll.kernel32.PeekNamedPipe(
+                handle, None, 0, None, ctypes.byref(available), None
+            )
+            if not ok or available.value == 0:
+                return b""
+            return os.read(fileno, available.value)
+        import select
+        ready, _, _ = select.select([fileno], [], [], 0)
+        if not ready:
+            return b""
+        return os.read(fileno, 65536)
+    except Exception:
+        return b""
+
+
+def _stop_process(proc, wait=1.0):
+    """End a helper process and close its pipe."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=wait)
+            except Exception:
+                proc.kill()
+                try:
+                    proc.wait(timeout=wait)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    try:
+        if proc.stdout is not None:
+            proc.stdout.close()
+    except Exception:
+        pass
+
+
+def _close_probe_job(job):
+    """Free one finished probe job."""
+    job["done"] = True
+    _stop_process(job["proc"])
+
+
+def _stop_probe_jobs():
+    """End every running probe and forget them."""
+    global probe_jobs
+    for job in probe_jobs:
+        if not job["done"]:
+            _stop_process(job["proc"])
+    probe_jobs = []
+
+
+def _start_probe_job(device):
+    """Start one short probe process for a port."""
+    proc = _spawn_helper(["probe", device, str(BAUD_RATE)])
+    if proc is None:
+        return False
+    probe_jobs.append({
+        "proc": proc,
+        "device": device,
+        "buf": b"",
+        "good": 0,
+        "sensors": 0,
+        "done": False,
+    })
+    return True
+
+
+def _read_probe_job(job):
+    """Read one probe job without blocking. Returns True when it is done."""
+    if job["done"]:
+        return True
+    proc = job["proc"]
+    data = _read_pipe(proc)
+    if data:
+        job["buf"] += data
+    if proc.poll() is None:
+        return False
+    data = _read_pipe(proc)
+    if data:
+        job["buf"] += data
+    job["done"] = True
+    for raw in job["buf"].split(b"\n"):
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if line.startswith("RESULT "):
+            parts = line.split()
+            if len(parts) >= 4:
+                try:
+                    job["good"] = int(parts[1])
+                    job["sensors"] = int(parts[2])
+                except ValueError:
+                    pass
+    return True
+
+
+def _poll_probe_jobs(devices):
+    """Start probes for new ports, collect the results and pick a port."""
+    global probe_jobs, auto_tries, auto_last_seen, auto_pending
+    global detected_port, detected_sensors
+
+    for job in probe_jobs:
+        _read_probe_job(job)
+
+    known = {job["device"] for job in probe_jobs}
+    fresh = [
+        device for device in devices
+        if auto_tries.get(device, 0) < AUTO_PORT_TRIES and device not in known
+    ]
+    for device in fresh:
+        if not _start_probe_job(device):
+            auto_tries[device] = auto_tries.get(device, 0) + 1
+
+    enough = any(job["done"] and job["good"] >= AUTO_ENOUGH_LINES for job in probe_jobs)
+    all_done = bool(probe_jobs) and all(job["done"] for job in probe_jobs)
+    if not probe_jobs or not (enough or all_done):
+        return
+
     results = {}
-    lock = threading.Lock()
-    done = threading.Event()
-    pending = [len(devices)]
+    for job in probe_jobs:
+        results[job["device"]] = (job["good"], job["sensors"])
+        _close_probe_job(job)
+    probe_jobs = []
 
-    def worker(device):
-        count, sensors, _sent = probe_port(device, stop=stop)
-        with lock:
-            results[device] = (count, sensors)
-            pending[0] -= 1
-            if count >= AUTO_ENOUGH_LINES or pending[0] <= 0:
-                done.set()
-
-    for device in devices:
-        threading.Thread(target=worker, args=(device,), daemon=True).start()
-
-    # A stuck driver must not hold detection open
-    done.wait(timeout + 0.5)
-
-    with lock:
-        found = dict(results)
     best_device, best_count, best_sensors = "", 0, 0
-    for device in sorted(found):
-        count, sensors = found[device]
+    for device in sorted(results):
+        count, sensors = results[device]
         if count >= AUTO_MIN_LINES:
             remember_sensors(device, sensors)
         if count > best_count:
             best_device, best_count, best_sensors = device, count, sensors
-    if best_count < AUTO_MIN_LINES:
-        return "", 0
-    return best_device, best_sensors
+    if best_count >= AUTO_MIN_LINES:
+        detected_port, detected_sensors = best_device, best_sensors
+        auto_last_seen = time.monotonic()
+        auto_pending = True
+    else:
+        for device in results:
+            auto_tries[device] = auto_tries.get(device, 0) + 1
+
+
+def _auto_detect_step():
+    """One non-blocking step of the port watcher, called from a timer.
+
+    Each port is probed in its own short helper process, so ports never block
+    Blender. A port that sends no samples is dropped after AUTO_PORT_TRIES
+    looks. A port that leaves the list is tested fresh when it comes back.
+    The idle clock restarts whenever the board is still plugged in or while a
+    stream runs, so the watcher stops only after AUTO_IDLE_TIMEOUT seconds
+    with no board seen.
+    """
+    global auto_watch_active, auto_last_seen, auto_pending, auto_gone
+    global auto_ports, auto_tries, auto_next_poll
+    global detected_port, detected_sensors
+
+    if not auto_watch_active or serial is None:
+        return
+
+    now = time.monotonic()
+    if now < auto_next_poll:
+        return
+    auto_next_poll = now + (AUTO_WATCH_INTERVAL if detected_port else AUTO_POLL_INTERVAL)
+
+    devices = list_serial_devices()
+    gone = [device for device in auto_ports if device not in devices]
+    if gone:
+        auto_gone = gone
+        auto_pending = True
+    auto_ports = devices
+
+    # A port that left the bus gets a fresh start when it returns
+    for device in list(auto_tries):
+        if device not in devices:
+            del auto_tries[device]
+
+    if detected_port:
+        if detected_port in devices:
+            auto_last_seen = now
+        else:
+            # Its port is gone, so the timer can clear it and its rows
+            detected_port, detected_sensors = "", 0
+            auto_pending = True
+
+    if streaming_active:
+        # The stream owns the port, so the board is plainly still there
+        auto_last_seen = now
+        _stop_probe_jobs()
+        return
+
+    if not detected_port:
+        _poll_probe_jobs(devices)
+
+    if now - auto_last_seen >= AUTO_IDLE_TIMEOUT:
+        auto_watch_active = False
+        _stop_probe_jobs()
+
+
+def _stop_preview_process():
+    """End the peek at a picked port and wait until the port is closed."""
+    global preview_proc, preview_buf
+    proc = preview_proc
+    preview_proc = None
+    preview_buf = b""
+    _stop_process(proc, wait=1.0)
+
 
 def cancel_port_preview():
     """Stop the one-time look at a picked port and free the port."""
-    global preview_token, preview_pending, preview_stop
-    preview_token += 1
+    global preview_pending
     preview_pending = False
-    if preview_stop is not None:
-        preview_stop.set()
-    preview_stop = None
+    _stop_preview_process()
+
 
 def stop_port_preview(device):
     """End a look at this port and wait until the port is closed."""
-    global preview_sensors, preview_stop, preview_done
-    if preview_port != device or preview_stop is None:
+    if preview_port != device or preview_proc is None:
         return
-    stop = preview_stop
-    done = preview_done
     cancel_port_preview()
-    if done is not None:
-        # The read loop checks the stop flag every 0.05 seconds
-        done.wait(1.0)
+
 
 def preview_port_once(device):
     """Read a picked port once and publish its sensor count."""
-    global preview_port, preview_sensors, preview_pending
-    global preview_token, preview_stop, preview_done
+    global preview_port, preview_sensors, preview_pending, preview_proc, preview_buf
 
     cancel_port_preview()
-    token = preview_token
-    stop = threading.Event()
-    done = threading.Event()
-    preview_stop = stop
-    preview_done = done
     preview_port = device
     preview_sensors = known_sensor_count(device)
     preview_pending = True
-    # The timer adds the rows on the main thread, so the scene is never
-    # touched from this worker
+    preview_buf = b""
+    # The timer adds the rows on the main thread, so Blender data is never
+    # touched from the helper process
     _ensure_auto_timer()
+    preview_proc = _spawn_helper(["preview", device, str(BAUD_RATE)])
+    if preview_proc is None:
+        preview_pending = False
 
-    def worker():
-        global preview_sensors, preview_pending, preview_result
-        try:
-            found, sensors, sent = "", 0, False
-            # A port the watcher is reading refuses the open for a moment,
-            # so wait and try again instead of giving up at once
-            for _ in range(AUTO_PORT_TRIES + 2):
-                good, seen, wrote = probe_port(device, stop=stop)
-                sent = sent or wrote
-                if good >= AUTO_MIN_LINES:
-                    found, sensors = device, seen
-                    break
-                if wrote:
-                    # Bytes but no quaternion line, so it is not a board
-                    break
-                if stop.wait(0.4):
-                    break
-            if preview_token == token and not stop.is_set():
-                count = known_sensor_count(device)
-                if found == device and sensors:
-                    count = sensors
-                    remember_sensors(device, sensors)
-                elif sent:
-                    count = 0
-                    port_sensors.pop(device, None)
-                preview_sensors = count
-                preview_pending = False
-                preview_result += 1
-        except Exception:
-            # Never leave the panel waiting on a read that failed
-            if preview_token == token:
-                preview_pending = False
-        finally:
-            done.set()
 
-    threading.Thread(target=worker, daemon=True).start()
+def _poll_preview():
+    """Publish the sensor count when the peek at the picked port finishes."""
+    global preview_proc, preview_buf, preview_sensors, preview_pending, preview_result
+    proc = preview_proc
+    if proc is None:
+        return
+    data = _read_pipe(proc)
+    if data:
+        preview_buf += data
+    if proc.poll() is None:
+        return
+    data = _read_pipe(proc)
+    if data:
+        preview_buf += data
+    preview_proc = None
+    try:
+        if proc.stdout is not None:
+            proc.stdout.close()
+    except Exception:
+        pass
+    good, sensors, sent = 0, 0, False
+    for raw in preview_buf.split(b"\n"):
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if line.startswith("RESULT "):
+            parts = line.split()
+            if len(parts) >= 4:
+                try:
+                    good = int(parts[1])
+                    sensors = int(parts[2])
+                    sent = parts[3] == "1"
+                except ValueError:
+                    pass
+    preview_buf = b""
+    device = preview_port
+    count = known_sensor_count(device)
+    if good >= AUTO_MIN_LINES and sensors:
+        count = sensors
+        remember_sensors(device, sensors)
+    elif sent:
+        count = 0
+        port_sensors.pop(device, None)
+    preview_sensors = count
+    preview_pending = False
+    preview_result += 1
 
-def _auto_detect_worker():
-    """Find the board's port once, then watch only for a change.
-
-    Each port is tested when it first appears. A port that sends no samples
-    is dropped after AUTO_PORT_TRIES short looks, so a port from another
-    device never slows the board down again. A port that leaves the list is
-    tested fresh when it comes back, so unplugging and replugging the board
-    starts over. The idle clock restarts whenever the board is still plugged
-    in or while a stream runs, so it only runs out after AUTO_IDLE_TIMEOUT
-    seconds with no board seen at all. The loop then clears the port it left
-    behind and stops, and the next Start Stream starts it again.
-    """
-    global auto_watch_active, auto_last_seen, auto_pending
-    global auto_ports, auto_gone, auto_tries
-    global detected_port, detected_sensors
-
-    known = None
-    while auto_watch_active:
-        if serial is None:
-            break
-
-        devices = list_serial_devices()
-        auto_ports = devices
-        if known is None:
-            known = devices
-        if known != devices:
-            gone = [device for device in known if device not in devices]
-            if gone:
-                auto_gone = gone
-                auto_pending = True
-        known = devices
-
-        # A port that left the bus gets a fresh start when it returns
-        for device in list(auto_tries):
-            if device not in devices:
-                del auto_tries[device]
-
-        if detected_port:
-            if detected_port in devices:
-                auto_last_seen = time.monotonic()
-            else:
-                # Its port is gone, so the timer can clear it and its rows
-                detected_port, detected_sensors = "", 0
-                auto_pending = True
-
-        if streaming_active:
-            # The stream owns the port, so the board is plainly still there
-            auto_last_seen = time.monotonic()
-            time.sleep(AUTO_WATCH_INTERVAL)
-            continue
-
-        if not detected_port:
-            fresh = [
-                device for device in devices
-                if auto_tries.get(device, 0) < AUTO_PORT_TRIES
-            ]
-            if fresh:
-                port, sensors = probe_devices(fresh)
-                if port:
-                    detected_port, detected_sensors = port, sensors
-                    remember_sensors(port, sensors)
-                    auto_last_seen = time.monotonic()
-                    auto_pending = True
-                else:
-                    for device in fresh:
-                        auto_tries[device] = auto_tries.get(device, 0) + 1
-
-        if time.monotonic() - auto_last_seen >= AUTO_IDLE_TIMEOUT:
-            break
-
-        time.sleep(AUTO_WATCH_INTERVAL if detected_port else AUTO_POLL_INTERVAL)
 
 def _auto_apply_timer():
-    """Main-thread timer that adopts the port the watcher found.
+    """Main-thread timer for the port watcher and the picked-port preview.
 
-    It also forgets a port whose board has gone and drops the sensor rows that
-    board left behind, so an unplug leaves nothing stale in the panel. The
-    watcher publishes the port list, so this timer never blocks on the ports.
+    It steps the watcher, reads helper output, adopts the port the watcher
+    found, forgets a port whose board has gone and drops the sensor rows that
+    board left behind. All of it runs without blocking.
     """
     global auto_pending, auto_gone, detected_port, detected_sensors, latest_samples
     global preview_sensors, preview_pending, preview_result, preview_applied
+
+    _auto_detect_step()
+    _poll_preview()
 
     scene = getattr(bpy.context, "scene", None)
     pending = auto_pending
@@ -492,41 +617,46 @@ def _auto_apply_timer():
         return AUTO_UI_INTERVAL
     return None
 
+
 def _ensure_auto_timer():
     if not bpy.app.timers.is_registered(_auto_apply_timer):
         bpy.app.timers.register(_auto_apply_timer, first_interval=0.1, persistent=True)
 
+
 def start_auto_detect():
     """Start watching the ports so the board's port stays known."""
-    global auto_watch_active, auto_watch_thread, auto_last_seen, auto_pending, auto_gone
+    global auto_watch_active, auto_last_seen, auto_pending, auto_gone, auto_next_poll
 
     if serial is None:
         return False
 
-    _ensure_auto_timer()
     # A manual start tests every port again, even one that was dropped
     auto_tries.clear()
-    if auto_watch_active and auto_watch_thread is not None and auto_watch_thread.is_alive():
+    if auto_watch_active:
+        _ensure_auto_timer()
         return True
 
     auto_watch_active = True
     auto_pending = False
     auto_gone = []
+    auto_next_poll = 0.0
     auto_last_seen = time.monotonic()
-    auto_watch_thread = threading.Thread(target=_auto_detect_worker, daemon=True)
-    auto_watch_thread.start()
+    _ensure_auto_timer()
     return True
+
 
 def stop_auto_detect():
     """Stop the watcher, for example when the add-on is disabled."""
     global auto_watch_active, auto_pending
     auto_watch_active = False
     auto_pending = False
+    _stop_probe_jobs()
     try:
         if bpy.app.timers.is_registered(_auto_apply_timer):
             bpy.app.timers.unregister(_auto_apply_timer)
     except Exception:
         pass
+
 
 def tag_view3d_redraw(context):
     for window in context.window_manager.windows:
@@ -933,50 +1063,85 @@ def stop_recording(context=None):
             bone, record_start_frame, record_last_frame, keys
         )
 
-def serial_worker(port, baud):
-    global ser_connection, latest_samples, streaming_active, sample_count, stream_lost
-    global last_sample_time, stream_bad_lines
-    if serial is None:
-        print("BoneBridge: pyserial is not available, so the stream cannot start")
-        streaming_active = False
+def _stream_line(line):
+    """Apply one protocol line from the serial helper process."""
+    global stream_open, streaming_active, stream_lost
+    global latest_samples, last_sample_time, sample_count, stream_bad_lines
+    if not line:
         return
-    connection = None
-    lost = False
-    try:
-        connection = serial.Serial(port, baud, timeout=0.1)
-        ser_connection = connection
-        while streaming_active:
-            # A blocking read keeps the thread idle between samples
-            raw = connection.readline()
-            if not raw:
-                continue
-            line = raw.decode('utf-8', errors='ignore').strip()
-            if not line:
-                continue
-            values = parse_line(line)
-            if values is None:
-                stream_bad_lines += 1
-                continue
-            latest_samples = split_samples(values)
-            last_sample_time = time.monotonic()
-            sample_count += 1
-    except Exception as e:
-        print(f"Serial error: {e}")
+    if line == "OPEN":
+        stream_open = True
+        return
+    if line.startswith("ERR "):
+        print(f"Serial error: {line[4:]}")
+        streaming_active = False
         # A user stop closes the port too, so only a connection that was open
         # counts as the board dropping off
-        lost = streaming_active and connection is not None
-    finally:
+        stream_lost = stream_lost or stream_open
+        return
+    if line.startswith("DATA "):
+        values = parse_line(line[5:].strip())
+        if values is None:
+            stream_bad_lines += 1
+            return
+        latest_samples = split_samples(values)
+        last_sample_time = time.monotonic()
+        sample_count += 1
+
+
+def _poll_stream_process():
+    """Read the stream helper process without blocking, for the modal timer."""
+    global stream_proc, stream_buf, streaming_active, stream_lost, stream_open
+    proc = stream_proc
+    if proc is None:
+        return
+    data = _read_pipe(proc)
+    if data:
+        stream_buf += data
+    if proc.poll() is not None:
+        data = _read_pipe(proc)
+        if data:
+            stream_buf += data
+    lines = stream_buf.split(b"\n")
+    stream_buf = lines.pop()
+    for raw in lines:
+        _stream_line(raw.decode("utf-8", errors="ignore").strip())
+    if proc.poll() is not None:
+        stream_proc = None
         try:
-            if connection is not None and connection.is_open:
-                connection.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
         except Exception:
             pass
-        if ser_connection is connection:
-            ser_connection = None
+        if streaming_active:
             streaming_active = False
-            # _drop_stream may have already flagged the loss on this thread's
-            # behalf, so never clear the flag here
-            stream_lost = stream_lost or lost
+            stream_lost = stream_lost or stream_open
+        stream_open = False
+
+
+def _start_stream_process(port):
+    """Start the helper process that reads one port."""
+    global stream_proc, stream_buf, stream_open, streaming_active
+    _stop_stream_process()
+    stream_buf = b""
+    stream_open = False
+    stream_proc = _spawn_helper(["stream", port, str(BAUD_RATE)])
+    if stream_proc is None:
+        print("BoneBridge: the serial helper did not start, so the stream cannot start")
+        streaming_active = False
+        return False
+    return True
+
+
+def _stop_stream_process():
+    """End the helper process and release the port."""
+    global stream_proc, stream_buf, stream_open
+    proc = stream_proc
+    stream_proc = None
+    stream_buf = b""
+    stream_open = False
+    _stop_process(proc, wait=1.5)
+
 
 def get_serial_ports(self, context):
     items = [("", "No port selected", "Leave it empty and let auto detect find the board")]
@@ -989,10 +1154,6 @@ def get_serial_ports(self, context):
 # channel that already uses the chosen angle.
 AXIS_IDS = ('0', '1', '2')
 _axes_guard = False
-
-# Links shown on the buttons at the bottom
-DONATE_URL = "https://ko-fi.com/apahapi"
-BUY_URL = "https://apahapi.gumroad.com/l/bonebridge_addon"
 
 def _axis_values(slot):
     return [int(slot.map_roll), int(slot.map_pitch), int(slot.map_yaw)]
@@ -1190,16 +1351,11 @@ class MPU_OT_StartStream(bpy.types.Operator):
     _pose_paused = False
 
     def _open_port(self, context, port):
-        global streaming_active, stream_lost, ser_connection, latest_samples
+        global streaming_active, stream_lost, latest_samples
         global smoothed_data, reference_data, capture_reference, reference_due
         global stream_rate, stream_bad_lines, last_sample_time
 
-        try:
-            if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
-                ser_connection.close()
-        except Exception:
-            pass
-
+        _stop_stream_process()
         latest_samples = []
         stream_lost = False
         streaming_active = True
@@ -1212,7 +1368,7 @@ class MPU_OT_StartStream(bpy.types.Operator):
         self._seen_samples = sample_count
         self._health_time = time.monotonic()
         self._health_samples = sample_count
-        threading.Thread(target=serial_worker, args=(port, BAUD_RATE), daemon=True).start()
+        _start_stream_process(port)
 
         stop_recording(context)
         smoothed_data = []
@@ -1234,14 +1390,10 @@ class MPU_OT_StartStream(bpy.types.Operator):
 
     def _drop_stream(self):
         """Stop a stream whose port has gone."""
-        global streaming_active, stream_lost, ser_connection
+        global streaming_active, stream_lost
         streaming_active = False
         stream_lost = True
-        try:
-            if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
-                ser_connection.close()
-        except Exception:
-            pass
+        _stop_stream_process()
 
     def _clear_lost_sensors(self, context):
         """End a stream whose board dropped, and keep its rows for next time."""
@@ -1302,6 +1454,8 @@ class MPU_OT_StartStream(bpy.types.Operator):
 
         if event.type != 'TIMER':
             return {'PASS_THROUGH'}
+
+        _poll_stream_process()
 
         if self._state == 'SCANNING':
             if not detected_port:
@@ -1474,6 +1628,7 @@ class MPU_OT_StartStream(bpy.types.Operator):
         global streaming_active
         stop_recording(context)
         streaming_active = False
+        _stop_stream_process()
         self._remove_timer(context)
 
 
@@ -1482,14 +1637,10 @@ class MPU_OT_StopStream(bpy.types.Operator):
     bl_label = "Stop BoneBridge Stream"
 
     def execute(self, context):
-        global streaming_active, ser_connection
+        global streaming_active
         stop_recording(context)
         streaming_active = False
-        try:
-            if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
-                ser_connection.close()
-        except Exception:
-            pass
+        _stop_stream_process()
         self.report({'INFO'}, "BoneBridge stream stopped.")
         return {'FINISHED'}
 
@@ -1659,15 +1810,6 @@ class MPU_PT_Panel(bpy.types.Panel):
         if armature is None:
             box.label(text="Select an armature to pick bones", icon='INFO')
 
-        layout.separator()
-        col = layout.column()
-        col.scale_y = 1.5
-        col.operator("wm.url_open", text="DONATE").url = DONATE_URL
-        layout.separator()
-        col = layout.column()
-        col.scale_y = 1.5
-        col.operator("wm.url_open", text="BUY FULL VERSION").url = BUY_URL
-
 classes = [
     BB_SensorSlot,
     MPU_OT_SetPort,
@@ -1736,7 +1878,7 @@ def register():
     start_auto_detect()
 
 def unregister():
-    global streaming_active, ser_connection
+    global streaming_active
     try:
         bpy.app.handlers.load_post.remove(_on_load_post)
     except ValueError:
@@ -1746,11 +1888,8 @@ def unregister():
     stop_auto_detect()
     stop_recording()
     streaming_active = False
-    try:
-        if ser_connection is not None and hasattr(ser_connection, 'is_open') and ser_connection.is_open:
-            ser_connection.close()
-    except Exception:
-        pass
+    _stop_stream_process()
+    cancel_port_preview()
     del bpy.types.Scene.bb_sensors
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

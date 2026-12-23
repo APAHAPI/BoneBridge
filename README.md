@@ -10,7 +10,7 @@ The add-on only rotates bones. It does not read translation or acceleration.
 
 One line per sample at **115200 baud**. Each sensor prints four comma-separated floats, `w,x,y,z`, as a unit quaternion. Sensor order is fixed. The add-on counts sensors by dividing the values on a line by four, so a line that is not a clean multiple of four, or that holds non-numeric text, is skipped.
 
-The free add-on caps at 2 sensors (8 values) and skips a longer line. It opens one serial port, so every sensor must be on that line. The background thread keeps only the latest line, and a 20 ms modal timer writes each sensor's quaternion to its bone.
+The free add-on caps at 2 sensors (8 values) and skips a longer line. It opens one serial port, so every sensor must be on that line. A helper process reads the port, the add-on keeps only the latest line, and a 20 ms modal timer writes each sensor's quaternion to its bone.
 
 ```
 BNO085 x N -- I2C or SPI --> ESP32-S3 firmware -- USB serial 115200 --> Blender add-on

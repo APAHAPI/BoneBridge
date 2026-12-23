@@ -1,11 +1,11 @@
 schema_version = "1.0.0"
 id = "bonebridge_free"
 name = "BoneBridge Add-on"
-version = "1.11.0"
+version = "1.12.0"
 tagline = "Drives up to 2 pose bones from IMU sensors over serial"
 maintainer = "BoneBridge contributors <apahapi.contact@gmail.com>"
 type = "add-on"
-website = "https://github.com/APAHAPI/BoneBridge"
+website = "https://github.com/APAHAPI/BoneBridge-Add-on"
 tags = ["Animation", "Rigging"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
